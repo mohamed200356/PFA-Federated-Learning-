@@ -1,0 +1,329 @@
+% ============================================================
+%  ENIAD PFA REPORT — main.tex
+%  École Nationale de l'Intelligence Artificielle et du Digital
+%  Berkane — Université Mohamed Premier
+% ============================================================
+%  Compiler (MiKTeX) :
+%    pdflatex main.tex
+%    bibtex   main
+%    pdflatex main.tex
+%    pdflatex main.tex
+% ============================================================
+
+% ────────────────────────────────────────────────────────────
+%  CLASSE
+% ────────────────────────────────────────────────────────────
+\documentclass[12pt, a4paper, oneside]{report}
+
+% ────────────────────────────────────────────────────────────
+%  ENCODAGE ET LANGUE
+%  english ajouté pour l'Abstract (otherlanguage) ; french = principale
+% ────────────────────────────────────────────────────────────
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[english, french]{babel}
+\usepackage{csquotes}
+
+% ────────────────────────────────────────────────────────────
+%  POLICES
+% ────────────────────────────────────────────────────────────
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{setspace}
+\onehalfspacing
+
+% ────────────────────────────────────────────────────────────
+%  GEOMETRIE
+% ────────────────────────────────────────────────────────────
+\usepackage[
+  a4paper,
+  top=2.5cm,
+  bottom=2.5cm,
+  left=3cm,
+  right=2.5cm,
+  headheight=25pt,
+  headsep=10pt
+]{geometry}
+
+% ────────────────────────────────────────────────────────────
+%  COULEURS ENIAD
+% ────────────────────────────────────────────────────────────
+\usepackage[dvipsnames, table, xcdraw]{xcolor}
+
+\definecolor{ENIADBlue}{RGB}{0, 62, 126}
+\definecolor{ENIADOrange}{RGB}{230, 100, 20}
+\definecolor{ENIADLightBlue}{RGB}{210, 228, 248}
+\definecolor{ENIADGray}{RGB}{100, 110, 120}
+\definecolor{ENIADDark}{RGB}{25, 30, 40}
+\definecolor{ENIADWhite}{RGB}{255, 255, 255}
+\definecolor{ENIADAccent}{RGB}{0, 160, 200}
+\definecolor{ENIADNavy}{RGB}{10, 35, 80}
+
+% ────────────────────────────────────────────────────────────
+%  GRAPHIQUES ET TIKZ
+% ────────────────────────────────────────────────────────────
+\usepackage{graphicx}
+\graphicspath{{figs/}{./}}
+\usepackage{float}
+\usepackage{wrapfig}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usetikzlibrary{shapes, calc, positioning, decorations.pathmorphing, arrows.meta, shapes.geometric}
+
+% ────────────────────────────────────────────────────────────
+%  TABLEAUX
+% ────────────────────────────────────────────────────────────
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{colortbl}
+
+% ────────────────────────────────────────────────────────────
+%  MATHÉMATIQUES
+% ────────────────────────────────────────────────────────────
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+
+% ────────────────────────────────────────────────────────────
+%  CODE SOURCE
+% ────────────────────────────────────────────────────────────
+\usepackage{listings}
+\usepackage{lstautogobble}
+
+\lstdefinestyle{ENIADcode}{
+  backgroundcolor=\color{ENIADLightBlue!40},
+  commentstyle=\color{ENIADGray}\itshape,
+  keywordstyle=\color{ENIADBlue}\bfseries,
+  stringstyle=\color{ENIADOrange},
+  basicstyle=\ttfamily\small,
+  breaklines=true,
+  captionpos=b,
+  frame=single,
+  rulecolor=\color{ENIADBlue!50},
+  numbers=left,
+  numberstyle=\tiny\color{ENIADGray},
+  stepnumber=1,
+  tabsize=2,
+  autogobble=true
+}
+\lstset{style=ENIADcode}
+
+% ────────────────────────────────────────────────────────────
+%  STYLE DES CHAPITRES ET SECTIONS
+% ────────────────────────────────────────────────────────────
+\usepackage{titlesec}
+
+\titleformat{\chapter}[display]
+  {\normalfont\huge\bfseries}
+  {%
+    \begin{tikzpicture}
+      \node[fill=ENIADBlue, text=white, minimum width=4cm,
+            minimum height=1.1cm, rounded corners=4pt,
+            font=\normalfont\large\bfseries]
+        {\chaptertitlename~\thechapter};
+    \end{tikzpicture}%
+  }
+  {0.4em}
+  {\Huge\bfseries\color{ENIADDark}}
+  [\vspace{0.2em}\textcolor{ENIADOrange}{\rule{\textwidth}{2.5pt}}]
+\titlespacing*{\chapter}{0pt}{-10pt}{30pt}
+
+\titleformat{\section}
+  {\normalfont\Large\bfseries\color{ENIADBlue}}
+  {\thesection}{1em}{}
+  [\textcolor{ENIADBlue!30}{\titlerule[0.6pt]}]
+\titlespacing*{\section}{0pt}{18pt}{8pt}
+
+\titleformat{\subsection}
+  {\normalfont\large\bfseries\color{ENIADDark}}
+  {\thesubsection}{1em}{}
+\titlespacing*{\subsection}{0pt}{12pt}{5pt}
+
+\titleformat{\subsubsection}
+  {\normalfont\normalsize\bfseries\color{ENIADGray}}
+  {\thesubsubsection}{1em}{}
+\titlespacing*{\subsubsection}{0pt}{8pt}{3pt}
+
+% ────────────────────────────────────────────────────────────
+%  TABLE DES MATIERES
+% ────────────────────────────────────────────────────────────
+\usepackage{tocloft}
+\renewcommand{\cfttoctitlefont}{\huge\bfseries\color{ENIADBlue}}
+\renewcommand{\cftloftitlefont}{\huge\bfseries\color{ENIADBlue}}
+\renewcommand{\cftlottitlefont}{\huge\bfseries\color{ENIADBlue}}
+\renewcommand{\cftchapfont}{\bfseries\color{ENIADBlue}}
+\renewcommand{\cftsecfont}{\color{ENIADDark}}
+\renewcommand{\cftsubsecfont}{\small\color{ENIADGray}}
+\renewcommand{\cftchapleader}{\cftdotfill{\cftdotsep}}
+\renewcommand{\cftchappagefont}{\bfseries\color{ENIADBlue}}
+\setlength{\cftbeforechapskip}{8pt}
+
+% ────────────────────────────────────────────────────────────
+%  LEGENDES
+% ────────────────────────────────────────────────────────────
+\usepackage[
+  font={small,color=ENIADGray},
+  labelfont={bf,color=ENIADBlue},
+  format=plain,
+  justification=centering
+]{caption}
+
+% ────────────────────────────────────────────────────────────
+%  HYPERLIENS
+% ────────────────────────────────────────────────────────────
+\usepackage[
+  colorlinks=true,
+  linkcolor=ENIADBlue,
+  citecolor=ENIADOrange,
+  urlcolor=ENIADAccent,
+  pdftitle={Rapport PFA - ENIAD - Architecture securisee AD + FL + SecAgg},
+  pdfauthor={Boussalem, Choukry, Benlfakih},
+  pdfsubject={Projet de Fin d'Annee}
+]{hyperref}
+
+% ────────────────────────────────────────────────────────────
+%  BIBLIOGRAPHIE IEEE
+% ────────────────────────────────────────────────────────────
+\usepackage[
+  backend=bibtex,
+  style=ieee,
+  sorting=none,
+  maxbibnames=6
+]{biblatex}
+\addbibresource{references.bib}
+
+% ────────────────────────────────────────────────────────────
+%  UTILITAIRES
+% ────────────────────────────────────────────────────────────
+\usepackage{ifthen}
+\usepackage{enumitem}
+\usepackage{pifont}
+\usepackage{fontawesome5}
+\usepackage{tcolorbox}
+\tcbuselibrary{most}
+\usepackage{emptypage}
+\usepackage{pdflscape}
+
+% ────────────────────────────────────────────────────────────
+%  BOITES PERSONNALISÉES ENIAD
+% ────────────────────────────────────────────────────────────
+\newtcolorbox{eniadnote}{
+  colback=ENIADLightBlue!60, colframe=ENIADBlue,
+  fonttitle=\bfseries,
+  title={\faInfoCircle\space Note},
+  arc=4pt, boxrule=0.8pt
+}
+\newtcolorbox{eniadwarning}{
+  colback=ENIADOrange!10, colframe=ENIADOrange,
+  fonttitle=\bfseries,
+  title={\faExclamationTriangle\space Attention},
+  arc=4pt, boxrule=0.8pt
+}
+
+% ────────────────────────────────────────────────────────────
+%  EN-TETES ET PIEDS DE PAGE
+% ────────────────────────────────────────────────────────────
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+
+\fancyhead[L]{%
+  \small\color{ENIADBlue}\textbf{ENIAD}%
+  \textcolor{ENIADGray}{\small\ |\ Rapport PFA}%
+}
+\fancyhead[R]{%
+  \small\color{ENIADGray}\nouppercase{\leftmark}%
+}
+\fancyfoot[L]{\small\color{ENIADGray}\textit{\pfaStudentShort}}
+\fancyfoot[C]{\small\color{ENIADGray}--- \thepage\ ---}
+\fancyfoot[R]{\small\color{ENIADGray}\textit{\pfaAcademicYear}}
+
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{%
+  \hbox to\headwidth{%
+    \color{ENIADBlue}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\footrulewidth}{0.4pt}
+\renewcommand{\footrule}{%
+  \hbox to\headwidth{%
+    \color{ENIADOrange!60}\leaders\hrule height \footrulewidth\hfill}}
+
+\fancypagestyle{plain}{%
+  \fancyhf{}%
+  \fancyfoot[C]{\small\color{ENIADGray}--- \thepage\ ---}%
+  \renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\footrulewidth}{0pt}%
+}
+
+% ════════════════════════════════════════════════════════════
+%  ★  VARIABLES DE PERSONNALISATION  ★
+% ════════════════════════════════════════════════════════════
+\newcommand{\pfaStudentName}{EL Mehdi Boussalem \quad Aymane Choukry \quad Mohamed Benlfakih}
+\newcommand{\pfaStudentShort}{Boussalem -- Choukry -- Benlfakih}
+\newcommand{\pfaProjectTitle}{Architecture Sécurisée d'Active Directory intégrant Federated Learning et Secure Aggregation pour la Protection des Données}
+\newcommand{\pfaSpeciality}{Ingénierie Réseaux et Sécurité Informatique}
+\newcommand{\pfaAcademicYear}{2025 -- 2026}
+\newcommand{\pfaCompanyName}{ENIAD Berkane}
+\newcommand{\pfaAcademicSupervisor}{Pr. BAKRAOUY Zineb}
+\newcommand{\pfaIndustrialSupervisor}{Pr. BAKRAOUY Zineb}
+\newcommand{\pfaDefenseDate}{[à définir]}
+
+\newcommand{\pfaLogoENIAD}{logo-eniad.png}
+\newcommand{\pfaLogoUMP}{logo-ump.png}
+
+% ────────────────────────────────────────────────────────────
+%  Commande interne : affiche un logo ou un repère visuel
+% ────────────────────────────────────────────────────────────
+\newcommand{\logoOrBox}[3]{%
+  \ifthenelse{\equal{#1}{}}{%
+    \begin{tikzpicture}[baseline]
+      \node[draw=ENIADGray!50, dashed, fill=ENIADGray!8,
+            minimum width=3cm, minimum height=#2,
+            font=\tiny\color{ENIADGray}, align=center,
+            rounded corners=2pt, inner sep=4pt] {#3};
+    \end{tikzpicture}%
+  }{%
+    \includegraphics[height=#2, keepaspectratio]{#1}%
+  }%
+}
+
+% Petit raccourci pour les captures plein cadre
+\newcommand{\screenfig}[4][0.92]{%
+  \begin{figure}[H]
+    \centering
+    \includegraphics[width=#1\textwidth]{#2}
+    \caption{#3}
+    \label{#4}
+  \end{figure}%
+}
+
+% ════════════════════════════════════════════════════════════
+%  DEBUT DU DOCUMENT
+% ════════════════════════════════════════════════════════════
+\begin{document}
+
+\pagenumbering{roman}
+
+\input{cover}
+\input{acknowledgements_abstract}
+\input{toc_lists}
+
+\pagenumbering{arabic}
+\setcounter{page}{1}
+
+\input{introduction}
+
+\input{chapter1}
+\input{chapter2}
+\input{chapter3}
+\input{chapter4}
+\input{chapter5}
+\input{chapter6}
+
+\input{conclusion}
+\input{appendix}
+\input{references}
+
+\end{document}

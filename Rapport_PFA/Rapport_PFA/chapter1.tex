@@ -1,0 +1,169 @@
+% ============================================================
+%  CHAPITRE 1 — ÉTAT DE L'ART ET CONTEXTE THÉORIQUE
+% ============================================================
+\chapter[État de l'art]{État de l'art et contexte théorique}
+
+\begin{eniadnote}
+Ce chapitre présente, dans une perspective ingénieur-cybersécurité, les
+notions nécessaires à la compréhension du projet. Sont abordés
+successivement l'architecture d'Active Directory, les protocoles
+d'authentification LDAP, Kerberos et NTLM, puis les fondements du
+Federated Learning et du protocole de Secure Aggregation.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Active Directory : architecture et fonctionnement}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Définition et composants fondamentaux}
+Active Directory (AD) est le service d'annuaire de Microsoft introduit avec
+Windows~2000~\cite{msadds}. Il centralise la gestion des identités
+(utilisateurs, ordinateurs), des autorisations et de la politique de
+sécurité à l'échelle d'une organisation. AD est structuré autour d'une
+forêt (le périmètre de sécurité le plus large), composée d'un ou plusieurs
+domaines reliés par des relations de confiance, chacun divisé en Unités
+d'Organisation (OU) hiérarchiques.
+
+\subsection{Le Domain Controller}
+Un \textbf{Domain Controller} (DC) est un serveur Windows qui exécute le
+rôle Active Directory Domain Services (AD~DS) et héberge la base de
+l'annuaire \texttt{NTDS.dit}. Tout DC fournit l'authentification
+(Kerberos, NTLM), la réplication multi-maître, le service DNS associé au
+domaine et l'application des stratégies de groupe (GPO). Pour la
+disponibilité, un domaine doit comporter au moins deux DC : c'est
+exactement la topologie retenue dans ce projet (DC01 principal, DC02 de
+secours).
+
+\subsection{Rôles FSMO}
+Cinq rôles dits \textbf{FSMO} (Flexible Single Master Operations) sont
+détenus par un seul DC à la fois afin d'éviter les conflits sur des
+opérations sensibles : Schema Master, Domain Naming Master, RID Master,
+PDC Emulator et Infrastructure Master.
+
+% ────────────────────────────────────────────────────────────
+\section{Protocoles d'annuaire et d'authentification}
+% ────────────────────────────────────────────────────────────
+
+\subsection{LDAP}
+Le \textbf{Lightweight Directory Access Protocol} (LDAP) est le protocole
+d'accès aux annuaires X.500. Dans AD, chaque objet (utilisateur, machine,
+groupe) possède un \emph{Distinguished Name} unique (ex.
+\texttt{CN=Mehdi,OU=FL-Users,DC=nord,DC=corp}). Les attributs clés pour la
+sécurité incluent \texttt{userAccountControl}, \texttt{servicePrincipalName}
+(SPN), \texttt{memberOf} et \texttt{userPassword} (jamais lisible en
+clair). Les requêtes peuvent être chiffrées via LDAPS (TLS sur le port
+636).
+
+\subsection{Kerberos}
+\textbf{Kerberos} est le protocole d'authentification par défaut
+d'AD~\cite{rfc4120}. Il repose sur un Key Distribution Center (KDC)
+hébergé sur les DC, qui délivre des tickets cryptés plutôt que de
+transmettre des mots de passe. Le flux canonique est : (1) le client
+demande un TGT au service AS, (2) présente ce TGT au service TGS pour
+obtenir un ticket de service, et (3) présente ce ticket au service cible.
+Les attaques documentées incluent le \emph{Kerberoasting} (T1558.003)
+ciblant les SPN avec chiffrement RC4-HMAC, l'\emph{AS-REP Roasting}
+(T1558.004) sur les comptes \texttt{DONT\_REQ\_PREAUTH}, et la
+\emph{Pass-the-Ticket} (T1550.003).
+
+\subsection{NTLM}
+\textbf{NTLM} est le protocole legacy fondé sur un schéma
+challenge/response. Bien qu'il soit progressivement déprécié, il reste
+exploitable dans les environnements mixtes. Les attaques associées
+comprennent le \emph{Pass-the-Hash} (T1550.002), le LLMNR poisoning et le
+relay via des outils comme Responder et Impacket.
+
+% ────────────────────────────────────────────────────────────
+\section{Federated Learning}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Motivation et définition}
+Le \textbf{Federated Learning} (FL) est un paradigme d'apprentissage
+distribué dans lequel $K$ clients entraînent un modèle localement et
+n'envoient au serveur que les paramètres du modèle. Le serveur agrège ces
+paramètres pour produire un modèle global ensuite redistribué. Aucune
+donnée brute ne quitte les clients, ce qui répond aux contraintes
+réglementaires (RGPD) et de confidentialité opérationnelle.
+
+\subsection{Algorithme FedAvg}
+L'algorithme de référence est \textbf{FedAvg}~\cite{mcmahan2017}. À chaque
+ronde $t$, le serveur envoie les poids globaux $w^{t}$ aux clients
+sélectionnés ; chaque client $k$ effectue $E$ époques de SGD locaux et
+renvoie $w^{t+1}_{k}$ ; le serveur calcule la moyenne pondérée :
+
+\begin{equation}
+  w^{t+1} = \sum_{k=1}^{K} \frac{n_k}{n}\, w^{t+1}_{k},
+  \label{eq:fedavg}
+\end{equation}
+
+\noindent où $n_k$ est la taille du dataset local du client $k$ et
+$n = \sum_{k} n_k$.
+
+\subsection{Menaces contre le FL}
+Trois familles d'attaques sont identifiées dans la littérature :
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Honest-but-Curious server} : le serveur applique
+    correctement le protocole, mais inspecte chaque update individuel pour
+    inférer les propriétés des données locales (\emph{Property Inference}).
+  \item \textbf{Free-Rider} : un client malicieux soumet des poids
+    aléatoires ou nuls pour bénéficier du modèle global sans contribuer.
+  \item \textbf{Gradient Inversion}~\cite{geiping2020} : le serveur
+    reconstruit un échantillon d'entraînement à partir d'un gradient
+    observé.
+\end{itemize}
+
+% ────────────────────────────────────────────────────────────
+\section{Secure Aggregation}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Objectif et principe}
+Le protocole \textbf{Secure Aggregation}~\cite{bonawitz2017} neutralise la
+première et la troisième menace : le serveur ne reçoit que la somme
+masquée des updates, sans pouvoir isoler les contributions individuelles.
+Le principe repose sur des secrets partagés par paires :
+
+\begin{enumerate}[leftmargin=1.8em, itemsep=3pt]
+  \item Chaque paire de clients $(i,j)$ s'échange un secret commun
+    $s_{ij}$ via Diffie-Hellman sur courbe elliptique (X25519). Par
+    construction, $s_{ij} = s_{ji}$.
+  \item Chaque client $i$ ajoute à ses paramètres le masque :
+    \begin{equation}
+      m_i = \sum_{j>i} \mathrm{PRG}(s_{ij}) - \sum_{j<i} \mathrm{PRG}(s_{ij}).
+      \label{eq:mask}
+    \end{equation}
+  \item Le serveur somme les $K$ contributions masquées : les masques par
+    paire s'annulent et il ne reste que $\sum_i w_i$.
+\end{enumerate}
+
+\subsection{Variante SecAgg+}
+\textbf{SecAgg+} améliore la complexité de communication : chaque client ne
+partage des masques qu'avec un sous-ensemble de $k$ voisins (graphe
+régulier), ramenant le coût de $O(N^2)$ à $O(N\cdot k)$. Cette variante,
+intégrée nativement à Flower~1.13~\cite{beutel2020}, est celle visée dans
+la phase~4.6 du projet.
+
+% ────────────────────────────────────────────────────────────
+\section{Place de l'intégration PKI / RADIUS}
+% ────────────────────────────────────────────────────────────
+
+Notre architecture insère SA dans une chaîne de \emph{défense en
+profondeur} : la PKI (mTLS) protège la confidentialité \emph{en transit},
+RADIUS protège l'authenticité des participants (groupe FL-Participants), et
+SA protège la confidentialité \emph{au point de terminaison serveur}. Cette
+articulation est détaillée aux chapitres~\ref{chap:infra}
+et~\ref{chap:fl}.
+
+\vspace{0.8em}
+\begin{tcolorbox}[
+  colback=ENIADBlue!8, colframe=ENIADBlue,
+  title={\faCheckCircle\space Synthèse du Chapitre},
+  fonttitle=\bfseries, arc=5pt, boxrule=0.8pt
+]
+Ce chapitre a posé les fondations théoriques du projet : le rôle central
+d'Active Directory et de Kerberos, les principes du Federated Learning et
+de son algorithme FedAvg, ainsi que les menaces qui pèsent sur le FL et la
+contre-mesure cryptographique qu'est Secure Aggregation. Le chapitre
+suivant détaille le déploiement concret de l'infrastructure.
+\end{tcolorbox}
+
+\clearpage

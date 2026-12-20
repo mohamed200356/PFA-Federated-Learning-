@@ -1,0 +1,95 @@
+% ============================================================
+%  CONCLUSION GÉNÉRALE
+% ============================================================
+\chapter*{Conclusion Générale}
+\addcontentsline{toc}{chapter}{Conclusion Générale}
+\markboth{Conclusion Générale}{Conclusion Générale}
+
+% ────────────────────────────────────────────────────────────
+\section*{Bilan d'avancement}
+% ────────────────────────────────────────────────────────────
+
+Ce projet a conçu, déployé et éprouvé une architecture complète
+\textbf{Active Directory + Federated Learning + Secure Aggregation}, puis
+l'a prolongée par une détection d'intrusions en temps réel. À la date de
+rédaction, l'avancement est le suivant :
+
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item[\textcolor{green!60!black}{\ding{52}}]
+    \textbf{Phase 1 — Données Mordor :} 826\,k events parsés, 656 fenêtres
+    extraites, 9 classes, 29 features standardisées, 6 fichiers \texttt{.npz}.
+  \item[\textcolor{green!60!black}{\ding{52}}]
+    \textbf{Phase 2 — Baseline centralisé :} MLP ($29\to64\to32\to9$)
+    entraîné sur 100 époques, F1 macro 0,607.
+  \item[\textcolor{green!60!black}{\ding{52}}]
+    \textbf{Phase 3-4 — Infrastructure FL :} ESXi 7.0 opérationnel, AD +
+    DC02 redondant, AD~CS \texttt{FL-ROOT-CA}, NPS RADIUS avec
+    \texttt{FL-Policy}, mTLS validé, entraînements live réussis.
+  \item[\textcolor{green!60!black}{\ding{52}}]
+    \textbf{Phase 4.5 — Attaques sans SA :} démonstration
+    \emph{honest-but-curious} et \emph{property inference} effectivement
+    exécutées (classes locales de chaque client reconstruites).
+  \item[\textcolor{green!60!black}{\ding{52}}]
+    \textbf{Phases 4.6 / 4.7 — SecAgg+ :} module \texttt{secagg.py} validé
+    par test unitaire (le serveur ne récupère que la moyenne masquée),
+    intégré en mode \texttt{SECAGG=1} ; le rejeu des attaques après masquage
+    neutralise la fuite d'information.
+  \item[\textcolor{green!60!black}{\ding{52}}]
+    \textbf{Phase 5 — Détection temps réel :} détecteur déployé sur les 3
+    clients Windows, détection live d'une attaque réelle lancée depuis Kali.
+\end{itemize}
+
+% ────────────────────────────────────────────────────────────
+\section*{Contributions}
+% ────────────────────────────────────────────────────────────
+
+\begin{enumerate}[leftmargin=1.8em, itemsep=3pt]
+  \item Une \textbf{infrastructure AD réelle et reproductible} sur ESXi~7.0
+    incluant DC redondants, PKI interne, RADIUS NPS et clients Windows
+    authentifiés par certificats.
+  \item Un \textbf{pipeline de données reproductible} sur Mordor~/~OTRF
+    produisant un dataset étiqueté sur 9 techniques MITRE ATT\&CK.
+  \item Un \textbf{système FL opérationnel} bâti sur Flower~1.13, avec
+    pré-authentification RADIUS, mTLS et logging d'audit.
+  \item Une \textbf{démonstration concrète de la fuite d'information}
+    inhérente au FL sans SA (honest-but-curious + property inference), et sa
+    \textbf{neutralisation par SecAgg+} (validée par rejeu des attaques).
+  \item Un \textbf{détecteur d'intrusions temps réel} dérivé du modèle
+    fédéré, validé en direct face à une attaque réelle.
+  \item Une \textbf{campagne offensive et défensive complète} sur AD
+    (BloodHound, Pass-the-Hash, AS-REP/Kerberoasting, LLMNR, ESC8/Golden
+    Ticket) accompagnée des contre-mesures de durcissement.
+\end{enumerate}
+
+% ────────────────────────────────────────────────────────────
+\section*{Limites}
+% ────────────────────────────────────────────────────────────
+
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Volume de données restreint} : 227 fenêtres après
+    downsampling, ce qui explique en partie l'écart non-IID
+    centralisé/fédéré.
+  \item \textbf{Partitionnement extrême} : chaque client ne voit que 3--4
+    classes sur 9, scénario plus sévère que la majorité des cas réels.
+  \item \textbf{Run live avec SecAgg} : la convergence sous masquage a
+    nécessité le passage à une moyenne uniforme ($1/N$) pour éviter
+    l'effondrement du F1 ; une campagne d'entraînement étendue sous SA reste
+    à mener pour égaler le FedAvg standard.
+  \item \textbf{Performance du détecteur} (F1 $\approx$ 0,50) : des faux
+    positifs/négatifs sont attendus, à atténuer par plus de données.
+\end{itemize}
+
+% ────────────────────────────────────────────────────────────
+\section*{Perspectives}
+% ────────────────────────────────────────────────────────────
+
+À court terme : consolider la comparaison sans-SA~/~avec-SA sur les attaques
+et enrichir le dataset. À moyen terme : ajouter de la \textbf{Differential
+Privacy} (mécanisme additif gaussien) pour résister à des adversaires plus
+puissants ; explorer \textbf{Krum} et \textbf{Trimmed Mean} pour la
+robustesse contre le free-rider ; remonter les alertes vers un
+\textbf{SIEM} ; et étendre l'évaluation à plusieurs domaines AD reliés par
+approbation, se rapprochant d'une \emph{Zero Trust Architecture}
+multi-tenant.
+
+\clearpage

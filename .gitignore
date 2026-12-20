@@ -1,0 +1,40 @@
+# ── Environnements Python ──
+venv/
+.venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+
+# ── Archives ──
+*.zip
+
+# ── Résultats / données d'entraînement ──
+*.npz
+*.pt
+*.pkl
+history.json
+history_*.json
+output_phase3*/
+attack_logs*/
+
+# ── Fichiers LaTeX de compilation ──
+*.synctex.gz
+*.synctex(busy)
+*.aux
+*.log
+*.bbl
+*.blg
+*.out
+*.fls
+*.fdb_latexmk
+
+# ── Vieilles versions de travail ──
+*.OLD
+*_OLD.py
+
+# ── OS / éditeurs ──
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/

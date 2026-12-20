@@ -1,0 +1,67 @@
+% ============================================================
+%  TABLES AUTOMATIQUES (TOC, LOF, LOT, ABRÉVIATIONS)
+% ============================================================
+
+% ── Table des matières ─────────────────────────────────────
+\renewcommand{\contentsname}{Table des matières}
+\tableofcontents
+\clearpage
+
+% ── Liste des figures ──────────────────────────────────────
+\listoffigures
+\clearpage
+
+% ── Liste des tableaux ─────────────────────────────────────
+\listoftables
+\clearpage
+
+% ── Liste des acronymes ────────────────────────────────────
+\chapter*{Liste des acronymes}
+\addcontentsline{toc}{chapter}{Liste des acronymes}
+\markboth{Liste des acronymes}{Liste des acronymes}
+
+\vspace{1em}
+\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}p{2.6cm}p{12cm}@{}}
+  \textbf{AD}      & Active Directory \\
+  \textbf{AD CS}   & Active Directory Certificate Services \\
+  \textbf{AD DS}   & Active Directory Domain Services \\
+  \textbf{ATT\&CK} & Adversarial Tactics, Techniques \& Common Knowledge (MITRE) \\
+  \textbf{CA}      & Certificate Authority \\
+  \textbf{CSR}     & Certificate Signing Request \\
+  \textbf{DC}      & Domain Controller \\
+  \textbf{DH}      & Diffie-Hellman \\
+  \textbf{DNS}     & Domain Name System \\
+  \textbf{ESXi}    & Elastic Sky X integrated (hyperviseur VMware) \\
+  \textbf{FedAvg}  & Federated Averaging \\
+  \textbf{FL}      & Federated Learning \\
+  \textbf{GPO}     & Group Policy Object \\
+  \textbf{gRPC}    & Google Remote Procedure Call \\
+  \textbf{HMAC}    & Hash-based Message Authentication Code \\
+  \textbf{HKDF}    & HMAC-based Key Derivation Function \\
+  \textbf{IID}     & Independent and Identically Distributed \\
+  \textbf{KDC}     & Key Distribution Center \\
+  \textbf{LDAP}    & Lightweight Directory Access Protocol \\
+  \textbf{LSASS}   & Local Security Authority Subsystem Service \\
+  \textbf{MLP}     & Multi-Layer Perceptron \\
+  \textbf{mTLS}    & Mutual TLS \\
+  \textbf{NPS}     & Network Policy Server \\
+  \textbf{NTLM}    & New Technology LAN Manager \\
+  \textbf{OTRF}    & Open Threat Research Foundation \\
+  \textbf{OU}      & Organizational Unit \\
+  \textbf{PAP}     & Password Authentication Protocol \\
+  \textbf{PEM}     & Privacy-Enhanced Mail (encodage de certificat) \\
+  \textbf{PFX}     & Personal Information Exchange (PKCS\#12) \\
+  \textbf{PKI}     & Public Key Infrastructure \\
+  \textbf{PRG}     & Pseudo-Random Generator \\
+  \textbf{RADIUS}  & Remote Authentication Dial-In User Service \\
+  \textbf{SA}      & Secure Aggregation \\
+  \textbf{SecAgg+} & Secure Aggregation Plus (variante en $O(N\cdot k)$) \\
+  \textbf{SIEM}    & Security Information and Event Management \\
+  \textbf{SPN}     & Service Principal Name \\
+  \textbf{TGS}     & Ticket-Granting Service \\
+  \textbf{TGT}     & Ticket-Granting Ticket \\
+  \textbf{TLS}     & Transport Layer Security \\
+\end{longtable}
+
+\clearpage

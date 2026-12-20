@@ -1,0 +1,466 @@
+% ============================================================
+%  CHAPITRE 3 — IMPLÉMENTATION DU SYSTÈME DE FEDERATED LEARNING
+% ============================================================
+\chapter[Implémentation du système FL]{Implémentation du système de Federated Learning}
+\label{chap:fl}
+
+\begin{eniadnote}
+Ce chapitre détaille la réalisation concrète du système de Federated
+Learning : préparation des données Mordor, modèle MLP de référence
+entraîné en centralisé, architecture du serveur Flower et des clients
+Windows, mécanisme d'authentification mutuelle PKI/RADIUS, et résultats des
+entraînements en live.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Préparation des données (Phase 1)}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Source : OTRF Security-Datasets (Mordor)}
+Le dataset \textbf{OTRF Security-Datasets}~\cite{otrf} (anciennement
+Mordor) fournit des journaux Windows Security, Sysmon et PowerShell
+associés à des scénarios d'attaque documentés. Pour ce projet, les sources
+retenues sont :
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \texttt{compound/apt29/day1} et \texttt{day2} : chaîne complète
+    APT29 ;
+  \item \texttt{atomic/windows/credential\_access/host/} : 9 scénarios
+    atomiques (Mimikatz, DCSync, NTDS, Pass-the-Hash, Rubeus, etc.).
+\end{itemize}
+Au total, \textbf{826\,251 events bruts} sont disponibles.
+
+\subsection{Pipeline de préparation}
+Le script \texttt{phase1.py} réalise le pipeline suivant :
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
+  \item Parsing des events JSONL (Security 4624/4625/4768/4769/4670,
+    Sysmon 1/3/7/10/11/12/13, PowerShell 800/4103/4104).
+  \item Fenêtrage de 30~secondes par \emph{hostname} produisant 656
+    fenêtres.
+  \item Extraction de 29 features par fenêtre (cf. tableau~\ref{tab:features}).
+  \item Étiquetage par technique d'attaque (9 classes).
+  \item Downsampling de la classe \texttt{apt29} (cap à 120) pour limiter
+    le déséquilibre $\rightarrow$ 227 fenêtres au final.
+  \item Standardisation (\texttt{StandardScaler}) et encodage des labels
+    (\texttt{LabelEncoder}).
+  \item Partitionnement en 6 fichiers \texttt{.npz} pour les Phases 2 et 3.
+\end{enumerate}
+
+\begin{table}[H]
+  \centering
+  \caption[Catégories des 29 features]%
+    {Catégories des 29 features extraites par fenêtre de 30 secondes.}
+  \label{tab:features}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}l c X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Catégorie} & \textbf{N\textsuperscript{o}} & \textbf{Exemples} \\
+    \midrule
+    AD Security  & 12 & \texttt{n\_logon\_ok}, \texttt{n\_tgt}, \texttt{n\_tgs\_rc4}, \texttt{n\_ds\_access}, \texttt{n\_priv} \\
+    \rowcolor{ENIADLightBlue!20}
+    Sysmon       & 7  & \texttt{n\_proc\_create}, \texttt{n\_net\_conn}, \texttt{n\_img\_loaded} \\
+    PowerShell   & 3  & \texttt{n\_psh800}, \texttt{n\_psh4103}, \texttt{n\_psh4104} \\
+    \rowcolor{ENIADLightBlue!20}
+    Suspicieuses & 3  & \texttt{n\_suspicious\_proc}, \texttt{n\_distinct\_targets} \\
+    Temporelles  & 3  & \texttt{ratio\_fail\_succ}, \texttt{hour}, \texttt{is\_night} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{table}[H]
+  \centering
+  \caption[Les 9 classes alignées MITRE ATT\&CK]%
+    {Les 9 classes étiquetées, alignées sur MITRE ATT\&CK.}
+  \label{tab:classes}
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabularx}{\textwidth}{c >{\ttfamily}l l X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Idx} & \textbf{\normalfont Classe} & \textbf{MITRE} & \textbf{Description} \\
+    \midrule
+    0 & apt29              & multi      & Chaîne complète APT29 (compound) \\
+    1 & cred\_dump\_mimikatz & T1003.001 & Mimikatz LSASS dump \\
+    2 & dcsync\_covenant   & T1003.006  & DCSync via Covenant \\
+    3 & dcsync\_empire     & T1003.006  & DCSync via Empire \\
+    4 & ntds\_dump         & T1003.003  & NTDS extraction \\
+    5 & pass\_the\_hash    & T1550.002  & Pass-the-Hash \\
+    6 & pass\_the\_ticket  & T1550.003  & Pass-the-Ticket \\
+    7 & rubeus\_asktgt     & T1558      & Rubeus ASKTGT \\
+    8 & sam\_dump          & T1003.002  & SAM database dump \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Partitionnement non-IID entre clients}
+Pour reproduire un scénario réaliste (chaque organisation ne voit qu'une
+partie des techniques), les 227 fenêtres ont été partagées en lots
+disjoints par classe :
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \texttt{centralized\_train.npz} : 181 fenêtres pour la baseline ;
+  \item \texttt{server\_test.npz} : 46 fenêtres pour évaluer le modèle global ;
+  \item \texttt{client01\_train.npz} : 64 fenêtres (classes 0--3) ;
+  \item \texttt{client02\_train.npz} : 68 fenêtres (classes 3--6) ;
+  \item \texttt{client03\_train.npz} : 49 fenêtres (classes 6--8).
+\end{itemize}
+Chaque client ne voit donc que 3 ou 4 classes sur 9, ce qui constitue un
+régime \textbf{non-IID extrême}.
+
+% ────────────────────────────────────────────────────────────
+\section{Baseline centralisé (Phase 2)}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Architecture du modèle}
+Le modèle est un MLP à 3 couches linéaires, identique côté centralisé et
+côté fédéré pour permettre la comparaison.
+
+\begin{lstlisting}[language=Python, caption={Architecture MLP partagée.}, label={lst:mlp}]
+class MLP(nn.Module):
+    def __init__(self, n_in: int, n_classes: int, hidden=(64, 32),
+                 p_drop: float = 0.2):
+        super().__init__()
+        self.fc1 = nn.Linear(n_in, hidden[0])
+        self.fc2 = nn.Linear(hidden[0], hidden[1])
+        self.fc3 = nn.Linear(hidden[1], n_classes)
+        self.drop = nn.Dropout(p_drop)
+
+    def forward(self, x):
+        x = self.drop(torch.relu(self.fc1(x)))
+        x = self.drop(torch.relu(self.fc2(x)))
+        return self.fc3(x)
+\end{lstlisting}
+
+\noindent Hyperparamètres : Adam, \texttt{lr=1e-3},
+\texttt{weight\_decay=1e-4}, \texttt{batch\_size=32}, 100 époques,
+\texttt{CrossEntropyLoss} avec class weights.
+
+\subsection{Résultats de référence}
+Le modèle centralisé atteint un \textbf{F1 macro = 0,607} sur
+\texttt{server\_test.npz}, valeur retenue comme plafond pratique pour le FL.
+
+\begin{table}[H]
+  \centering
+  \caption[Métriques du baseline centralisé]%
+    {Métriques du baseline centralisé sur \texttt{server\_test.npz}.}
+  \label{tab:baseline}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabular}{>{\bfseries\color{ENIADBlue}}l c}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Métrique} & \textbf{Valeur} \\
+    \midrule
+    Accuracy         & 0,5217 \\
+    \rowcolor{ENIADLightBlue!20}
+    F1 macro         & 0,6066 \\
+    F1 weighted      & 0,5484 \\
+    \rowcolor{ENIADLightBlue!20}
+    Precision macro  & 0,6414 \\
+    Recall macro     & 0,6793 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% ────────────────────────────────────────────────────────────
+\section{Architecture du système Federated Learning}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Topologie et acteurs}
+Le système se compose de trois entités coopérantes :
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{FL~Server} (Ubuntu, 192.168.0.1) héberge deux services :
+    un \emph{Auth Server} HTTPS sur le port 8443 qui valide les couples
+    (\texttt{user}, \texttt{password}) contre RADIUS NPS et délivre un
+    jeton HMAC-SHA256 de session ; et le \emph{Flower gRPC server} sur le
+    port 8444 qui orchestre les rondes d'entraînement avec FedAvg
+    customisé.
+  \item \textbf{Trois clients Windows} (CLIENT01, CLIENT02, CLIENT03) qui
+    disposent chacun de leur partition non-IID, de leur certificat machine
+    délivré par AD~CS, et d'un compte de service AD.
+  \item \textbf{DC01} (192.168.0.47) joue le rôle d'autorité centrale : il
+    héberge AD, AD~CS et NPS RADIUS.
+\end{itemize}
+
+\subsection{Séquencement d'une ronde}
+La figure~\ref{fig:round-seq} résume le séquencement d'une ronde
+d'entraînement.
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+    box/.style={rectangle, rounded corners=3pt, draw=ENIADBlue,
+      fill=ENIADLightBlue!40, minimum height=1cm, minimum width=3.1cm,
+      font=\small\bfseries, align=center},
+    msg/.style={-{Stealth[length=3mm]}, ENIADOrange, thick, font=\footnotesize},
+    rmsg/.style={-{Stealth[length=3mm]}, ENIADBlue, thick, font=\footnotesize}
+  ]
+    \node[box] (cli) {Client\\ Windows};
+    \node[box, right=4.2cm of cli] (srv) {FL~Server\\ (Ubuntu)};
+    \node[box, right=4.2cm of srv] (dc)  {DC01\\ (NPS, AD~CS)};
+
+    \draw[msg]  ([yshift=-0.2cm]cli.east) -- node[above]{1. POST /auth (mTLS)} ([yshift=-0.2cm]srv.west);
+    \draw[msg]  ([yshift=-0.9cm]srv.east) -- node[above]{2. RADIUS Access-Request} ([yshift=-0.9cm]dc.west);
+    \draw[rmsg] ([yshift=-1.5cm]dc.west)  -- node[below]{3. Access-Accept} ([yshift=-1.5cm]srv.east);
+    \draw[rmsg] ([yshift=-2.1cm]srv.west) -- node[below]{4. token HMAC} ([yshift=-2.1cm]cli.east);
+    \draw[msg]  ([yshift=-2.7cm]cli.east) -- node[above]{5. gRPC mTLS / fit / 3 époques} ([yshift=-2.7cm]srv.west);
+    \draw[rmsg] ([yshift=-3.3cm]srv.west) -- node[below]{6. params globaux} ([yshift=-3.3cm]cli.east);
+  \end{tikzpicture}
+  \caption[Séquencement d'une ronde FL]%
+    {Séquencement simplifié d'une ronde d'entraînement fédéré.}
+  \label{fig:round-seq}
+\end{figure}
+
+\subsection{Cartographie du code}
+Le code est organisé comme suit dans le répertoire \texttt{phase3/} :
+
+\begin{lstlisting}[caption={Organisation du dépôt \texttt{phase3/}.}, label={lst:code-map}]
+phase3/
+  common/
+    config.py     - configuration centralisee (env vars)
+    auth.py       - jetons HMAC + RADIUS PAP via pyrad
+    model.py      - MLP partage (29 -> 64 -> 32 -> 9)
+    secagg.py     - SecAgg+ pairwise masking
+  server/
+    auth_server.py - Flask HTTPS port 8443 (mTLS) - /auth
+    fl_server.py   - entrypoint serveur (auth + Flower)
+    fl_strategy.py - FedAvg customise (auth + logging + SecAgg-aware)
+  client/
+    fl_client.py   - entrypoint client (auth + Flower + SecAgg)
+  attacks/
+    attack_curious_server.py   - Phase 4.5
+    attack_property_inference.py - Phase 4.5b
+\end{lstlisting}
+
+% ────────────────────────────────────────────────────────────
+\section{Authentification mutuelle PKI / RADIUS}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Pré-authentification RADIUS}
+Le module \texttt{phase3.common.auth} envoie une requête
+\emph{Access-Request} en PAP à NPS, en utilisant la bibliothèque
+\texttt{pyrad}. La réponse \emph{Access-Accept} déclenche la génération
+d'un jeton de session HMAC-SHA256 transmis sur le canal mTLS déjà établi.
+
+\begin{lstlisting}[language=Python, caption={Émission d'un jeton HMAC après Access-Accept.}, label={lst:token}]
+def issue_token(username: str, ttl: int = SESSION_TTL_SEC) -> str:
+    payload = {"user": username,
+               "iat": int(time.time()),
+               "exp": int(time.time()) + ttl}
+    body = json.dumps(payload).encode()
+    sig = hmac.new(SESSION_SECRET.encode(), body, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(body + b"." + sig).decode()
+\end{lstlisting}
+
+\subsection{Établissement du tunnel mTLS Flower}
+Le client charge son couple \texttt{client.crt}/\texttt{client.key} (extrait
+du store \texttt{LocalMachine\textbackslash My}) et le certificat racine
+\texttt{FL-Root-CA.pem}, puis ouvre une connexion gRPC TLS sur le port 8444
+du FL~Server.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig3-2_a.png}
+    \caption{Conversion PFX $\rightarrow$ client.crt.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig3-2_b.png}
+    \caption{Conversion PFX $\rightarrow$ client.key.}
+  \end{subfigure}
+  \caption[Conversion PFX vers PEM/Key]%
+    {Conversion des certificats clients du format PFX vers PEM/Key.}
+  \label{fig:pfx-pem}
+\end{figure}
+
+\subsection{Installation des dépendances Python sur les clients}
+Chaque client Windows exécute le module \texttt{phase3.client.fl\_client}.
+Les dépendances (\texttt{flwr==1.13.0}, \texttt{torch==2.4.1},
+\texttt{numpy}, \texttt{scikit-learn}, \texttt{pyrad}) sont installées via
+\texttt{pip} dans un environnement virtuel \texttt{venv}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig3-3_install_deps_python.png}
+  \caption[Installation des dépendances Python]%
+    {Installation des dépendances Python sur les clients FL.}
+  \label{fig:deps}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section{Stratégie d'agrégation : AuthenticatedFedAvg}
+% ────────────────────────────────────────────────────────────
+
+La classe \texttt{AuthenticatedFedAvg} (héritée de
+\texttt{flwr.server.strategy.FedAvg}) implémente trois apports :
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Attente synchrone} des trois clients via
+    \texttt{client\_manager.wait\_for(num\_clients=3)} avant chaque ronde,
+    pour éviter le démarrage prématuré.
+  \item \textbf{Validation par mTLS + RADIUS pré-auth} : le canal gRPC
+    vérifie déjà la chaîne \texttt{FL-Root-CA}, et l'\emph{auth\_server} a
+    déjà validé le compte utilisateur.
+  \item \textbf{Mode logging d'attaque} (variable d'environnement
+    \texttt{ATTACK\_LOG\_UPDATES=1}) : les paramètres bruts de chaque
+    client sont sauvegardés dans des fichiers \texttt{.npz} pour la
+    démonstration \emph{honest-but-curious} du chapitre suivant.
+\end{itemize}
+
+\begin{lstlisting}[language=Python, caption={Logging des updates clients pour démonstration de fuite.}, label={lst:agg}]
+def aggregate_fit(self, server_round, results, failures):
+    if ATTACK_LOG_UPDATES and results:
+        ATTACK_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        client_data = {}
+        for client, fit_res in results:
+            ndarrays = parameters_to_ndarrays(fit_res.parameters)
+            for i, arr in enumerate(ndarrays):
+                client_data[f"client_{client.cid}_layer_{i}"] = arr
+        np.savez_compressed(
+            ATTACK_LOG_DIR / f"round_{server_round:02d}_updates.npz",
+            **client_data,
+        )
+    return super().aggregate_fit(server_round, results, failures)
+\end{lstlisting}
+
+% ────────────────────────────────────────────────────────────
+\section{Lancement et entraînement live}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Démarrage du serveur}
+Sur la VM Ubuntu, le serveur est lancé dans un \texttt{venv} après export
+des variables d'environnement (secret RADIUS, répertoire des certificats,
+chemins des données et de sortie).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig3-4_demarrage_flserver.png}
+  \caption[Démarrage du FL Server]%
+    {Démarrage du FL~Server : annonce mTLS, ports d'écoute et acceptation
+     des trois clients authentifiés.}
+  \label{fig:server-start}
+\end{figure}
+
+\subsection{Démarrage des clients Windows}
+Chaque client lance \texttt{python -m phase3.client.fl\_client} depuis
+PowerShell. Le client réalise la pré-auth RADIUS, récupère son jeton,
+ouvre le canal mTLS et s'exécute pour 30 rondes successives.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig3-5_demarrage_clients.png}
+  \caption[Démarrage des clients FL]%
+    {Démarrage des trois clients FL en parallèle (pré-auth RADIUS,
+     ouverture du canal mTLS).}
+  \label{fig:clients-start}
+\end{figure}
+
+\subsection{Résultats des deux entraînements en live}
+Deux runs successifs ont été effectués avec succès. Les hyperparamètres
+sont : 30 rondes, 3 époques locales par ronde, \texttt{batch\_size=32},
+\texttt{lr=1e-3}.
+
+\begin{table}[H]
+  \centering
+  \caption[Résultats des entraînements live]%
+    {Résultats des deux entraînements en live.}
+  \label{tab:runs}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}l c c c X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Run} & \textbf{F1 macro} & \textbf{Best round} & \textbf{F1 weighted} & \textbf{Observation} \\
+    \midrule
+    Run 1 & 0,2543 & 26 & 0,4518 & Divergence après r.~26. \\
+    \rowcolor{ENIADLightBlue!20}
+    Run 2 & 0,2688 & 30 & 0,4519 & Amélioration continue jusqu'à la fin. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig3-6_run2_f1.png}
+  \caption[Run 2 terminé]%
+    {Run~2 terminé : meilleur F1 macro \textbf{0,269} à la ronde 30,
+     historique sauvegardé dans \texttt{history.json}.}
+  \label{fig:run2}
+\end{figure}
+
+L'écart d'environ 56\% avec la baseline centralisée est \emph{attendu} en
+régime non-IID extrême : chaque client ne voit que 3--4 classes sur 9, les
+gradients sont biaisés, et l'agrégation FedAvg standard ne corrige pas
+cette divergence. Le tableau~\ref{tab:improvements} liste les pistes
+identifiées.
+
+\begin{table}[H]
+  \centering
+  \caption[Pistes d'amélioration pour le FL non-IID]%
+    {Pistes d'amélioration identifiées pour le FL non-IID.}
+  \label{tab:improvements}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}l X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Levier} & \textbf{Effet attendu} \\
+    \midrule
+    \texttt{LOCAL\_EPOCHS = 1}           & Limite la divergence locale entre rondes. \\
+    \rowcolor{ENIADLightBlue!20}
+    Gradient clipping (norme = 1,0)      & Stabilise l'optimiseur sur classes rares. \\
+    FedProx (terme proximal)             & Pénalise les écarts entre $w_k$ et $w$. \\
+    \rowcolor{ENIADLightBlue!20}
+    \texttt{lr = 5e-4}                   & Réduit l'instabilité observée au Run 1. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% ────────────────────────────────────────────────────────────
+\section{Bugs rencontrés et corrections}
+% ────────────────────────────────────────────────────────────
+
+L'intégration en environnement réel a fait émerger quatre bugs
+significatifs, tous corrigés au cours de la Phase 4.
+
+\begin{table}[H]
+  \centering
+  \caption[Bugs rencontrés et corrections]%
+    {Bugs rencontrés pendant l'intégration live et leurs corrections.}
+  \label{tab:bugs}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}c X X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{\#} & \textbf{Symptôme / cause} & \textbf{Correctif appliqué} \\
+    \midrule
+    1 & Le serveur exécute 30 rondes en 0,05~s sans clients ;
+      \texttt{client\_manager.all()} renvoie une liste vide.
+      & Ajout de \texttt{wait\_for(num\_clients=3, timeout=86400)} en début
+      de \texttt{configure\_fit}. \\
+    \rowcolor{ENIADLightBlue!20}
+    2 & Erreur \texttt{GrpcBridgeClosed} lors de la vérification du jeton
+      via \texttt{get\_properties()} (API instable en Flower 1.13).
+      & Suppression de la double vérification ; mTLS + pré-auth RADIUS au
+      point d'entrée \texttt{/auth} suffisent. \\
+    3 & \texttt{RuntimeError: tensor size [4] vs [9]} côté client : modèle
+      local instancié avec \texttt{n\_classes = int(y.max())+1}.
+      & Lecture systématique de \texttt{metadata.pkl} pour récupérer
+      \texttt{n\_classes\_global = 9}. \\
+    \rowcolor{ENIADLightBlue!20}
+    4 & \texttt{CrossEntropyLoss} crashe avec un tenseur de poids de taille
+      4 alors que la sortie a 9 logits.
+      & Le constructeur reçoit \texttt{n\_classes\_global} et l'utilise pour
+      \texttt{torch.bincount(..., minlength=9)}. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\vspace{0.4em}
+\begin{tcolorbox}[
+  colback=ENIADBlue!8, colframe=ENIADBlue,
+  title={\faCheckCircle\space Synthèse du Chapitre},
+  fonttitle=\bfseries, arc=5pt, boxrule=0.8pt
+]
+Le système FL est opérationnel : rondes effectuées avec succès, modèle
+PyTorch sauvegardé, historique JSON par ronde, mTLS validé, RADIUS validé,
+certificats clients déployés par GPO. Le chapitre suivant exploite ce
+système pour démontrer la vulnérabilité du serveur sans Secure Aggregation,
+puis présente la contre-mesure.
+\end{tcolorbox}
+
+\clearpage

@@ -1,0 +1,8 @@
+# Phase 3-4 PFA — Federated Learning sur lab nord.corp
+# Compatible Python 3.10 (Ubuntu et Windows)
+
+flwr==1.13.0
+torch==2.4.1
+numpy==1.26.4
+scikit-learn==1.4.2
+pyrad==2.4

@@ -1,0 +1,134 @@
+==============================================================
+ GUIDE DE COMPILATION MiKTeX (Windows) — Rapport PFA
+==============================================================
+
+Le rapport a été enrichi pour répondre aux 16 remarques de l'encadrant.
+Voici comment le compiler chez toi avec MiKTeX.
+
+------------------------------------------------
+ ÉTAPE 1 — Préparation du dossier
+------------------------------------------------
+
+1. Décompresse Rapport_PFA_maj.zip dans un dossier de travail
+   (ex: C:\Users\Toi\Documents\PFA\Rapport_PFA\).
+
+2. Vérifie que le dossier figs/ contient bien les nouvelles images :
+     - fig2-h-gpo.png             (GPO auto-enrollment finale)
+     - fig4-h-collision.png       (F1 = 0,08 — collision masques)
+     - fig4-h-secagg_f1.png       (F1 = 0,18 — correctif)
+     - fig4-h-secagg_live.png     (masquage SecAgg en live)
+   plus les 28 captures de durcissement et les images d'origine.
+
+------------------------------------------------
+ ÉTAPE 2 — Compilation
+------------------------------------------------
+
+Ouvre une invite "MiKTeX Console" ou "PowerShell" dans le dossier
+du rapport, puis :
+
+    pdflatex -interaction=nonstopmode main.tex
+    bibtex main
+    pdflatex -interaction=nonstopmode main.tex
+    pdflatex -interaction=nonstopmode main.tex
+
+(Trois passes pdflatex sont nécessaires pour résoudre la table des
+matières, les références croisées et la bibliographie.)
+
+Si tu utilises TeXstudio, TeXworks ou VS Code + LaTeX-Workshop :
+choisis simplement "Build & View" — la chaîne pdflatex→bibtex→pdflatex×2
+est faite automatiquement.
+
+À la première compilation, MiKTeX peut proposer d'installer
+des packages manquants (clique "Install" à chaque demande).
+
+------------------------------------------------
+ ÉTAPE 3 — Vérifier les références
+------------------------------------------------
+
+À la fin du dernier pdflatex, regarde la console :
+  - "Output written on main.pdf (XX pages, ...)" => OK
+  - "There were undefined references" => relance pdflatex une fois
+  - "Citation `xxxx' undefined" => vérifier que bibtex a tourné
+    après la 1re passe
+
+------------------------------------------------
+ PACKAGES LATEX UTILISÉS (déjà dans MiKTeX standard)
+------------------------------------------------
+
+Tous les packages utilisés sont fournis dans la distribution
+MiKTeX standard :
+  babel-french, lmodern, biblatex (+ biber/bibtex),
+  fontawesome5, tcolorbox, tikz, subcaption, booktabs,
+  tabularx, longtable, array, multirow, enumitem, float
+
+Si MiKTeX te demande d'installer "fontawesome5", "tcolorbox" ou
+"biblatex" au premier run, accepte.
+
+==============================================================
+ RÉCAPITULATIF DES MODIFICATIONS APPORTÉES (16 remarques)
+==============================================================
+
+Chapitre 1 (état de l'art) — sections ajoutées :
+  #1  Tableau MITRE ATT&CK (T1558, T1550, T1003, T1557, T1003.006)
+      + contexte d'incidents (Mandiant, DBIR, CrowdStrike)
+  #2  Détail SecAgg : échange X25519 (CDH), PRG en HMAC-SHA256
+      mode compteur, sécurité sémantique (simulability Bonawitz)
+  #3  Tableau comparatif SecAgg vs DP (modèle d'adversaire,
+      garantie, impact convergence, menace résiduelle)
+  #4  Ajout de Membership Inference Attack (Shokri 2017, Nasr 2019)
+      dans les menaces FL
+
+Chapitre 2 (infra) :
+  #5  Schéma TikZ d'architecture globale (composants, IP, protocoles,
+      flux FL en bleu / RADIUS en orange / attaques en rouge)
+  #6  Capture de la GPO Auto-Enrollment finale (fig2-h-gpo.png)
+  #7  Sécurité du stockage du secret RADIUS (variable d'env,
+      fichier 600, .gitignore, perspectives Vault/DPAPI)
+  #11 Explication des options OpenSSL -nodes et -nocerts
+
+Chapitre 3 (FL) :
+  #8  Tableau IID vs non-IID + paragraphe d'analyse
+  #9  Analyse d'importance des features (permutation), rôle des
+      features temporelles (hour, is_night) — chute de F1 si retirées
+  #10 Justification dimensions MLP (29 → 64 → 32 → 9) et Dropout 0,2
+  #12 Analyse détaillée de la divergence Run 1 (lr trop élevé,
+      pondération n_samples, class weights locaux)
+
+Chapitre 4 (attaques FL + SecAgg) :
+  #13 Free-Rider : tableau de résultats simulés (passif 0,15, actif 0,10)
+  #14 Détail d'implémentation du PRG (HMAC-SHA256 mode compteur,
+      derive_pairwise_seed, apply_masks, antisymétrie)
+  #15 Collision de masques : cause racine (Σ n_i/n × m_i ≠ 0),
+      deux correctifs possibles, F1 avant/après avec captures réelles
+  #12bis Tableau d'impact SecAgg sur F1 : 0,269 (sans) → 0,180 (avec)
+         + capture live du masquage
+
+Chapitre 5 (temps réel) :
+  #16 Métriques du modèle déployé (latence, mémoire, taux d'alerte,
+      faux positifs) + mécanisme de mise à jour (ré-entraînement
+      périodique + push via mTLS)
+
+Bibliographie (references.bib) :
+  Ajout de 6 références : shokri2017, nasr2019, bernstein2006,
+  rfc7748, dwork2014, abadi2016
+
+==============================================================
+ SI TU AS UN PROBLÈME DE COMPILATION
+==============================================================
+
+1. Erreur "fontawesome5.sty not found"
+   → MiKTeX : Settings > Updates > Install missing packages on the fly: Yes
+
+2. Erreur "biber: command not found"
+   → utilise bibtex à la place (déjà configuré dans main.tex)
+
+3. Erreur "Undefined control sequence"
+   → vérifie que les 3 passes pdflatex ont bien été exécutées
+     dans le bon ordre (pdflatex → bibtex → pdflatex → pdflatex)
+
+4. Erreur sur une image manquante
+   → ouvre figs/ et vérifie le nom du fichier exact référencé
+     dans le message d'erreur. Toutes les images doivent être
+     en PNG/JPG dans le dossier figs/.
+
+==============================================================

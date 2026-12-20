@@ -1,0 +1,230 @@
+% ============================================================
+%  CHAPITRE 5 — DÉTECTION EN TEMPS RÉEL
+% ============================================================
+\chapter{Détection en temps réel}
+\label{chap:realtime}
+
+\begin{eniadnote}
+Ce chapitre décrit la \textbf{Phase 5} du projet : le déploiement du modèle
+fédéré entraîné aux chapitres précédents en tant que détecteur d'intrusions
+\emph{host-based} (HIDS) sur les trois clients Windows, puis sa validation
+en direct face à des attaques réelles lancées depuis le poste Kali Linux.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Objectif et positionnement}
+% ────────────────────────────────────────────────────────────
+
+Les phases précédentes ont produit un modèle global capable de classer des
+fenêtres d'activité Windows en 9 techniques d'attaque. L'objectif de la
+Phase~5 est de \emph{boucler la chaîne de valeur} : passer du modèle
+entraîné hors-ligne à un \textbf{détecteur opérationnel en temps réel}
+s'exécutant directement sur les postes surveillés.
+
+\begin{eniadnote}
+Le détecteur est un \textbf{HIDS} (Host-based Intrusion Detection System) :
+il analyse les \emph{journaux d'événements Windows} (Security, Sysmon,
+PowerShell) de la machine sur laquelle il s'exécute, et non le trafic
+réseau. Il complète ainsi un éventuel NIDS plutôt qu'il ne le remplace.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Architecture du détecteur temps réel}
+% ────────────────────────────────────────────────────────────
+
+Le script \texttt{realtime\_detector.py} est déployé dans \texttt{C:\textbackslash PFA}
+sur chacun des trois clients Windows. Il charge :
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item le \textbf{modèle fédéré global} (\texttt{mlp\_federated\_best.pt},
+    meilleur checkpoint d'un run étendu, \textbf{ronde 61}, 9 classes) ;
+  \item les \textbf{métadonnées} (\texttt{metadata.pkl}) : le
+    \texttt{StandardScaler}, le \texttt{LabelEncoder}, les 29 noms de
+    features et la liste des 9 classes.
+\end{itemize}
+
+Le pipeline de détection enchaîne, en continu, les étapes suivantes :
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
+  \item \textbf{Collecte} des événements des canaux Security, Sysmon et
+    PowerShell sur une fenêtre glissante de \textbf{30 secondes} ;
+  \item \textbf{Extraction} des mêmes 29 features que lors de
+    l'entraînement (tableau~\ref{tab:features}) ;
+  \item \textbf{Standardisation} par le scaler chargé, puis inférence par le
+    MLP ;
+  \item \textbf{Décision} par vote sur fenêtres consécutives et seuil de
+    confiance (\texttt{ALERT\_THRESHOLD}, \texttt{CONSECUTIVE\_WINDOWS}) ;
+  \item \textbf{Alerte} (\texttt{[WARNING] ALERTE}) si une classe d'attaque
+    est prédite au-dessus du seuil.
+\end{enumerate}
+
+% ────────────────────────────────────────────────────────────
+\section{Mise au point du pipeline de collecte (corrections)}
+% ────────────────────────────────────────────────────────────
+
+Le passage du modèle de laboratoire à un agent réel a nécessité deux
+corrections déterminantes du module de lecture des journaux Windows.
+
+\subsection{Du mode souscription au mode interrogation (EvtQuery)}
+La première implémentation s'appuyait sur \texttt{EvtSubscribe} (binding
+\texttt{pywin32}) pour recevoir les événements en flux. Cette API renvoyait
+systématiquement l'erreur~87 (\emph{« Paramètre incorrect »}) quelle que
+soit la signature utilisée. La boucle de souscription a donc été remplacée
+par un mode \textbf{interrogation périodique} (\texttt{EvtQuery} +
+\texttt{EvtNext} + \texttt{EvtRender}) avec déduplication par
+\texttt{EventRecordID}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{fig5-1_patch_evtquery.png}
+  \caption[Correctif EvtSubscribe vers EvtQuery]%
+    {Correctif appliqué : abandon de \texttt{EvtSubscribe} (erreur 87) au
+     profit d'un mode polling \texttt{EvtQuery} sur les trois canaux.}
+  \label{fig:patch-evtquery}
+\end{figure}
+
+\subsection{Correction du parsing XML (espace de noms)}
+Après cette correction, le détecteur lisait bien les événements (Security :
+$\sim$27\,000 ; Sysmon : $\sim$28\,000 ; PowerShell : $\sim$311) mais la
+fonction \texttt{\_parse\_evt\_xml} renvoyait un dictionnaire vide. La cause
+était subtile : le code retirait l'espace de noms XML en cherchant
+\texttt{xmlns="\dots"} avec des \emph{guillemets doubles}, alors que Windows
+émet l'attribut avec des \emph{guillemets simples} (\texttt{xmlns='\dots'}).
+L'ajout d'un second remplacement gérant les guillemets simples a rétabli le
+parsing et, avec lui, l'extraction des features.
+
+% ────────────────────────────────────────────────────────────
+\section{Déploiement sur les trois clients}
+% ────────────────────────────────────────────────────────────
+
+L'environnement étant cloisonné, les fichiers (modèle, métadonnées, script)
+ont été transférés sur chaque client puis exécutés sous Python~3.10. Un
+avertissement \texttt{InconsistentVersionWarning} (pickle scikit-learn~1.8
+contre runtime~1.4.2) apparaît mais reste sans effet sur l'inférence.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig5-2_detecteur_3clients.png}
+  \caption[Détecteur en fonctionnement]%
+    {Détecteur déployé sur un poste Windows : variables d'environnement
+     (\texttt{MODEL\_PATH}, \texttt{ALERT\_THRESHOLD=0.90},
+     \texttt{CONSECUTIVE\_WINDOWS=3}), chargement du modèle (ronde~61,
+     9 classes), démarrage du mode polling \texttt{EvtQuery} sur les trois
+     canaux, puis détection live.}
+  \label{fig:detector-deploy}
+\end{figure}
+
+\subsection{Validation préalable par rejeu (replay)}
+Avant la démonstration live, le détecteur a été validé en mode \emph{replay}
+sur une capture JSON contenant une attaque connue : il classe correctement
+la fenêtre concernée avec une confiance élevée
+(figure~\ref{fig:replay}), confirmant que le pipeline
+features~$\rightarrow$~scaler~$\rightarrow$~MLP est cohérent de bout en bout.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig5-3_replay_test_windows.png}
+  \caption[Validation par rejeu]%
+    {Validation en mode \texttt{--replay} sur \texttt{sample\_capture.json} :
+     la fenêtre est classée \texttt{pred=apt29}, \texttt{conf=1.00},
+     validant le pipeline d'inférence.}
+  \label{fig:replay}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section{Scénario d'attaque depuis Kali Linux}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Reconnaissance}
+Depuis Kali (192.168.0.50), une phase de reconnaissance a été menée contre
+CLIENT01 (\texttt{nmap}, balayage de ports). Les ports 135 (msrpc) et 445
+(SMB) sont \emph{ouverts}, tandis que 139, 3389 (RDP) et 5985 (WinRM) sont
+\emph{filtrés}, orientant l'attaque vers SMB.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig5-5_kali_reconnaissance.png}
+  \caption[Reconnaissance depuis Kali]%
+    {Reconnaissance \texttt{nmap} depuis Kali : ports 135/445 ouverts,
+     139/3389/5985 filtrés ; un premier essai \texttt{nxc smb} révèle un
+     poste durci (\emph{signing:True}, \emph{NTLM:False}).}
+  \label{fig:kali-recon}
+\end{figure}
+
+\subsection{Tentatives d'accès et attaques}
+Plusieurs vecteurs ont été tentés (\texttt{nxc smb}, \texttt{hydra} en
+brute-force SMB, et \texttt{impacket-GetUserSPNs} pour le Kerberoasting). Le
+poste cible étant durci (\emph{SMB signing} activé, NTLM désactivé), les
+outils renvoient \texttt{STATUS\_NOT\_SUPPORTED} ou un échec : l'accès
+n'aboutit pas, mais l'\textbf{activité générée} (sessions, échecs
+d'authentification, requêtes Kerberos, flux réseau) est précisément ce que
+le détecteur observe.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig5-6_kali_attaque_smb.png}
+  \caption[Tentatives d'attaque depuis Kali]%
+    {Séquence offensive depuis Kali : \texttt{nxc smb}, brute-force
+     \texttt{hydra} et Kerberoasting (\texttt{impacket-GetUserSPNs}) contre
+     un poste durci.}
+  \label{fig:kali-attack}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section{Détection en direct}
+% ────────────────────────────────────────────────────────────
+
+Pendant l'attaque, le détecteur a réagi en temps réel. Le nombre
+d'événements par fenêtre est passé de quelques dizaines à plus de 2\,400, et
+le modèle a successivement classé l'activité comme \texttt{ntds\_dump} puis
+\texttt{apt29} avec une confiance \texttt{conf=1.00}, levant plusieurs
+alertes \texttt{[WARNING] ALERTE} (figure~\ref{fig:detection-live}).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig5-7_detection_alerte.png}
+  \caption[Détection live et alertes]%
+    {Détection en direct : montée du nombre d'événements et alertes
+     successives (\texttt{pred=ntds\_dump} puis \texttt{pred=apt29},
+     \texttt{conf=1.00}).}
+  \label{fig:detection-live}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section{Discussion et limites}
+% ────────────────────────────────────────────────────────────
+
+La démonstration valide la chaîne complète : entraînement fédéré
+$\rightarrow$ modèle global $\rightarrow$ détecteur temps réel $\rightarrow$
+levée d'alerte sur attaque réelle. Plusieurs points méritent toutefois
+d'être soulignés en toute transparence :
+
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Performance du modèle.} Le modèle déployé (ronde~61) atteint
+    un F1 macro $\approx$~0,50. Ce niveau, supérieur aux runs de 30 rondes
+    du chapitre~\ref{chap:fl} (0,269) grâce à un entraînement prolongé,
+    reste limité par le faible volume de données et le partitionnement
+    non-IID extrême. Des \textbf{faux positifs} et \textbf{faux négatifs}
+    sont donc attendus.
+  \item \textbf{Attribution de la classe.} La classe précise prédite
+    (\texttt{ntds\_dump}, \texttt{apt29}) doit être interprétée comme un
+    \emph{indicateur d'activité suspecte} plutôt que comme une
+    identification exacte de la technique : ce qui compte ici est la
+    \emph{levée d'alerte} face à une activité anormale.
+  \item \textbf{Robustesse.} Le détecteur fonctionne en interrogation
+    périodique ; un agent de production gagnerait à une remontée
+    centralisée (SIEM) et à un ré-entraînement périodique du modèle fédéré.
+\end{itemize}
+
+\vspace{0.4em}
+\begin{tcolorbox}[
+  colback=ENIADBlue!8, colframe=ENIADBlue,
+  title={\faCheckCircle\space Synthèse du Chapitre},
+  fonttitle=\bfseries, arc=5pt, boxrule=0.8pt
+]
+Le modèle fédéré a été déployé en détecteur temps réel sur les trois clients
+Windows et a détecté en direct une attaque réelle lancée depuis Kali, en
+levant des alertes. Au-delà de la performance brute du modèle, cette phase
+démontre la faisabilité opérationnelle de l'approche : un détecteur d'intrusions
+entraîné collectivement, sans jamais centraliser les journaux sensibles.
+\end{tcolorbox}
+
+\clearpage

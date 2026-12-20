@@ -1,0 +1,180 @@
+% ============================================================
+%  PAGE DE COUVERTURE — ENIAD PFA
+% ============================================================
+\begin{titlepage}
+\thispagestyle{empty}
+
+\begin{tikzpicture}[remember picture, overlay]
+
+  % ── Fond blanc général ──────────────────────────────────
+  \fill[ENIADWhite]
+    (current page.south west) rectangle (current page.north east);
+
+  % ── Bande orange fine sous le bandeau ───────────────────
+  \fill[ENIADOrange]
+    ([yshift=-4cm]   current page.north west)
+    rectangle ([yshift=-4.4cm] current page.north east);
+
+  % ── Barre verticale orange gauche ───────────────────────
+  \fill[ENIADOrange]
+    ([xshift=1.5cm] current page.south west)
+    rectangle ([xshift=1.85cm, yshift=-4.4cm] current page.north west);
+
+  % ── Triangles décoratifs bas-droite ─────────────────────
+  \fill[ENIADNavy!85]
+    (current page.south east)
+    -- ([xshift=-8cm]   current page.south east)
+    -- ([yshift=8cm]    current page.south east)
+    -- cycle;
+
+  \fill[ENIADOrange!75]
+    (current page.south east)
+    -- ([xshift=-4.5cm] current page.south east)
+    -- ([yshift=4.5cm]  current page.south east)
+    -- cycle;
+
+  % ── Points décoratifs style IA ──────────────────────────
+  \foreach \xi in {1,...,9}{
+    \foreach \yi in {1,...,4}{
+      \fill[ENIADNavy, opacity=0.10]
+        ([xshift=-\xi*0.65cm + 0.3cm, yshift=\yi*0.6cm - 0.5cm]
+         current page.south west)
+        circle (1.6pt);
+    }
+  }
+
+  % ── Bandeau inférieur bleu marine (2.4 cm) ──────────────
+  \fill[ENIADNavy]
+    (current page.south west)
+    rectangle ([yshift=2.4cm] current page.south east);
+
+  \node[text=ENIADWhite, font=\small\bfseries, anchor=center]
+    at ([yshift=1.2cm] current page.south)
+    {Année Universitaire \pfaAcademicYear};
+
+  % ════════════════════════════════════════════════════════
+  %  BLOC LOGOS
+  % ════════════════════════════════════════════════════════
+  \node[anchor=west, inner sep=0pt]
+    at ([xshift=2.2cm, yshift=-2cm] current page.north west)
+    {\logoOrBox{\pfaLogoUMP}{2.7cm}{Logo\\ Univ. Mohamed\\ Premier}};
+
+  \node[anchor=east, inner sep=0pt]
+    at ([xshift=-2cm, yshift=-2cm] current page.north east)
+    {\logoOrBox{\pfaLogoENIAD}{2.7cm}{Logo\\ ENIAD\\ Berkane}};
+
+  % ════════════════════════════════════════════════════════
+  %  MENTION OFFICIELLE
+  % ════════════════════════════════════════════════════════
+  \node[
+      anchor=north,
+      draw=ENIADOrange,
+      line width=1.5pt,
+      fill=ENIADWhite,
+      rounded corners=6pt,
+      inner xsep=18pt,
+      inner ysep=8pt,
+      text width=15cm,
+      align=center
+  ]
+  at ([yshift=-4.5cm] current page.north)
+  {%
+  {\color{ENIADNavy}\normalsize\bfseries
+  Université Mohamed Premier, Oujda, Maroc}\\[2pt]
+
+  {\color{ENIADNavy}\normalsize\bfseries
+  École Nationale de l'Intelligence Artificielle et du Digital, Berkane}\\[4pt]
+
+  {\color{ENIADBlue}\large\bfseries
+  PROJET DE FIN D'ANNÉE}\\[2pt]
+
+  {\color{ENIADGray}\small\itshape
+  Cycle Ingénieur}\\[2pt]
+  };
+
+  % ════════════════════════════════════════════════════════
+  %  FILIÈRE
+  % ════════════════════════════════════════════════════════
+  \node[
+    anchor=north,
+    fill=ENIADOrange,
+    text=ENIADWhite,
+    font=\bfseries\small,
+    minimum width=13cm,
+    minimum height=0.7cm,
+    rounded corners=3pt,
+    align=center
+  ]
+  at ([yshift=-8.5cm] current page.north)
+  {Filière : \pfaSpeciality};
+
+  % ════════════════════════════════════════════════════════
+  %  TITRE DU PROJET
+  % ════════════════════════════════════════════════════════
+  \draw[ENIADOrange, line width=1.2pt]
+    ([xshift=3cm, yshift=-9.4cm]  current page.north west)
+    -- ([xshift=-3cm, yshift=-9.4cm]  current page.north east);
+
+  \node[
+    anchor=north,
+    text width=15cm,
+    align=center,
+    font=\fontsize{17}{21}\selectfont\bfseries,
+    text=ENIADNavy
+  ]
+  at ([yshift=-9.9cm] current page.north)
+  {\pfaProjectTitle};
+
+  \draw[ENIADOrange, line width=1.2pt]
+    ([xshift=3cm,  yshift=-13.0cm] current page.north west)
+    -- ([xshift=-3cm, yshift=-13.0cm] current page.north east);
+
+  % ════════════════════════════════════════════════════════
+  %  BLOC ÉTUDIANTS + ENCADRANT
+  % ════════════════════════════════════════════════════════
+  \node[
+    anchor=north,
+    text width=15cm,
+    align=center
+  ]
+  at ([yshift=-13.5cm] current page.north)
+  {%
+    \renewcommand{\arraystretch}{1.25}
+    \begin{tabular}{p{6.5cm} p{6.5cm}}
+      \multicolumn{1}{c}{\color{ENIADGray}\footnotesize\bfseries RÉALISÉ PAR}
+      & \multicolumn{1}{c}{\color{ENIADGray}\footnotesize\bfseries ENCADRÉ PAR}\\[4pt]
+      \multicolumn{1}{c}{\color{ENIADNavy}\normalsize\bfseries EL Mehdi Boussalem}
+      & \multirow{3}{*}[0.6em]{\color{ENIADNavy}\normalsize\bfseries \pfaAcademicSupervisor}\\
+      \multicolumn{1}{c}{\color{ENIADNavy}\normalsize\bfseries Aymane Choukry}  & \\
+      \multicolumn{1}{c}{\color{ENIADNavy}\normalsize\bfseries Mohamed Benlfakih} & \\
+    \end{tabular}
+  };
+
+  % Date de soutenance
+  \node[anchor=north, font=\small\color{ENIADGray}]
+    at ([yshift=-17.1cm] current page.north)
+    {Soutenu le : \pfaDefenseDate};
+
+  % ════════════════════════════════════════════════════════
+  %  TABLEAU DU JURY
+  % ════════════════════════════════════════════════════════
+  \node[
+    anchor=north,
+    text width=14cm
+  ]
+  at ([yshift=-18.1cm] current page.north)
+  {%
+      \begin{center}
+      {\color{ENIADNavy}\large\bfseries JURY DE SOUTENANCE}\\[4pt]
+      \renewcommand{\arraystretch}{1.2}
+      \begin{tabular}{>{\bfseries\color{ENIADDark}\footnotesize}p{5cm} >{\color{ENIADGray}\footnotesize}p{5cm} >{\color{ENIADGray}\footnotesize}p{2.5cm}}
+          Pr. Houda BENHAR    & Président du Jury      & ENIAD \\
+          Pr. Manal BOUGHANJA   & Examinateur           & ENIAD \\
+          \pfaAcademicSupervisor & Encadrante Académique & ENIAD \\
+      \end{tabular}
+      \end{center}
+  };
+
+\end{tikzpicture}%
+\end{titlepage}
+\clearpage

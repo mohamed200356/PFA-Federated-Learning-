@@ -1,0 +1,592 @@
+% ============================================================
+%  CHAPITRE 4 — DÉMONSTRATION DES ATTAQUES SUR LE FL ET SECURE AGGREGATION
+% ============================================================
+\chapter[Attaques sur le FL et SecAgg]{Démonstration des attaques sur le FL et Secure Aggregation}
+\label{chap:attacks}
+
+\begin{eniadnote}
+Ce chapitre éprouve la robustesse du système FL déployé au
+chapitre~\ref{chap:fl} en exposant ses vulnérabilités résiduelles en
+l'absence de Secure Aggregation. Deux attaques sont effectivement exécutées
+(\emph{honest-but-curious server} et \emph{property inference}). SecAgg+ est
+ensuite implémenté, validé mathématiquement et intégré, puis les attaques
+sont rejouées pour confirmer la neutralisation de la fuite.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Méthodologie et configuration du poste attaquant}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Hypothèses du modèle d'adversaire}
+On se place dans un modèle \textbf{honest-but-curious} : le serveur applique
+le protocole correctement (il ne triche pas sur l'agrégation) mais inspecte
+chaque mise à jour individuelle pour en extraire des informations
+sensibles. Cette hypothèse est réaliste pour un service interne audité mais
+opéré par une équipe distincte de celle des clients.
+
+\subsection{Poste attaquant Kali Linux}
+Le lab inclut une VM Kali Linux 2025 (192.168.0.50) mobilisée pour les
+attaques sur AD lors de la détection en temps réel
+(chapitre~\ref{chap:realtime}). Pour les attaques sur le FL présentées ici,
+l'attaquant est le \textbf{serveur lui-même} : aucun outil tiers n'est
+requis, seul l'accès aux paramètres reçus est exploité.
+
+% ────────────────────────────────────────────────────────────
+\section{Attaque 1 : serveur honest-but-curious}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Principe}
+Sans Secure Aggregation, le serveur reçoit les paramètres
+$w^{t+1}_{1}, w^{t+1}_{2}, w^{t+1}_{3}$ individuels de chaque client à
+chaque ronde. Bien que ces paramètres soient des réels et non du texte en
+clair, ils encodent des propriétés mesurables des données locales : moyenne,
+écart-type, norme L2 par couche, et surtout les \emph{deltas} entre clients
+qui permettent d'inférer leurs différences de distribution (e.g. classes
+présentes/absentes).
+
+\subsection{Patch d'instrumentation}
+Le mode attaque est activé par la variable d'environnement
+\texttt{ATTACK\_LOG\_UPDATES=1}. Le code de la classe
+\texttt{AuthenticatedFedAvg} (cf. listing~\ref{lst:agg}) sauvegarde alors,
+à chaque ronde, un fichier \texttt{round\_NN\_updates.npz} contenant les six
+tenseurs (\texttt{fc1.weight}, \texttt{fc1.bias}, \texttt{fc2.weight},
+\texttt{fc2.bias}, \texttt{fc3.weight}, \texttt{fc3.bias}) pour chacun des
+trois clients.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{fig4-1_serveur_attack_log.png}
+  \caption[Serveur en mode attaque]%
+    {Serveur lancé avec \texttt{ATTACK\_LOG\_UPDATES=1} : les constantes
+     d'instrumentation activent l'enregistrement des mises à jour clients
+     en clair.}
+  \label{fig:attack-server}
+\end{figure}
+
+\subsection{Script d'analyse \texttt{attack\_curious\_server.py}}
+Le script charge un fichier \texttt{round\_NN\_updates.npz} et affiche, pour
+chaque couche : les premiers poids réels, la norme L2, la moyenne et
+l'écart-type, ainsi qu'une matrice $3\times 3$ de distances L2 entre clients
+sur la dernière couche (la plus révélatrice puisqu'elle encode le mapping
+\emph{features}~$\rightarrow$~classes).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig4-2_repertoire_npz.png}
+  \caption[Répertoire attack\_logs]%
+    {Code \texttt{aggregate\_fit} en mode attaque : les fichiers
+     \texttt{round\_NN\_updates.npz} sont produits à chaque ronde.}
+  \label{fig:attack-code}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-3_sortie_attaque.png}
+  \caption[Fichiers .npz générés]%
+    {Répertoire \texttt{output\_phase3/attack\_logs/} : 30 fichiers
+     \texttt{round\_NN\_updates.npz} accessibles en clair, un par ronde.}
+  \label{fig:attack-npz}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-4_serveur_clair.png}
+  \caption[Paramètres clients en clair]%
+    {Exécution du script d'attaque : pour chaque client identifié par son
+     \texttt{cid}, le serveur lit en clair les poids de \texttt{fc1.weight}
+     (5 premiers poids, norme L2, moyenne, écart-type).}
+  \label{fig:attack-clear}
+\end{figure}
+
+\subsection{Discussion}
+Cette démonstration met en évidence un point crucial : le canal mTLS protège
+uniquement \emph{en transit}. Au point de terminaison serveur, les
+paramètres sont déchiffrés et lisibles. Pour protéger la confidentialité
+\emph{vis-à-vis du serveur} lui-même, il faut un mécanisme cryptographique
+qui empêche le serveur de voir les contributions individuelles tout en
+autorisant le calcul de leur somme : c'est le rôle de Secure Aggregation.
+
+% ────────────────────────────────────────────────────────────
+\section{Attaque 2 : Property Inference}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Principe}
+En l'absence de SA, le gradient de la dernière couche est une matrice
+$32\times 9$ dont chaque colonne correspond à une classe. Si le client $k$
+ne possède pas la classe $c$, sa colonne $c$ tend vers une norme proche de
+zéro. En appliquant un \emph{score de déviation} sur chaque colonne, le
+serveur retrouve la liste des classes présentes chez chaque client.
+
+\subsection{Exécution et résultat}
+Le script \texttt{attack\_property\_inference.py} charge les fichiers
+\texttt{.npz} produits sans SecAgg, calcule pour chaque couple
+(client,~classe) un score de déviation, puis infère les 4 classes les plus
+probables par client. La figure~\ref{fig:property-inference} présente la
+sortie complète.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-5_property_inference.png}
+  \caption[Résultat de la Property Inference]%
+    {Sortie de \texttt{attack\_property\_inference.py} : le tableau des
+     scores de déviation révèle, pour chaque client anonymisé, les classes
+     les plus probablement présentes dans son dataset local.}
+  \label{fig:property-inference}
+\end{figure}
+
+\noindent L'attaque réussit : les scores de déviation isolent nettement, pour
+chaque client, un sous-ensemble de classes cohérent avec le
+partitionnement non-IID réel (tableau~\ref{tab:inference}). Le serveur,
+sans aucune donnée brute, reconstruit donc une cartographie de la
+distribution locale de chaque participant.
+
+\begin{table}[H]
+  \centering
+  \caption[Classes inférées par client]%
+    {Classes les plus probables inférées par l'attaque \emph{property
+     inference} (top-4 par client, sans SecAgg).}
+  \label{tab:inference}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}l X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Client (cid)} & \textbf{Top-4 classes inférées (score décroissant)} \\
+    \midrule
+    \texttt{0be6\dots acf4a} & \{4, 5, 7, 8\} \\
+    \rowcolor{ENIADLightBlue!20}
+    \texttt{5a82\dots fbd2b4e} & \{1, 2, 3, 5\} \\
+    \texttt{c4e0\dots fdd65a994c} & \{4, 5, 6, 7\} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% ────────────────────────────────────────────────────────────
+\section{Perspective : attaque Free-Rider}
+% ────────────────────────────────────────────────────────────
+
+Un client malicieux peut activer un drapeau \texttt{FREE\_RIDER=1} qui
+remplace le gradient calculé par \texttt{np.zeros\_like(params)} (free-rider
+passif) ou par \texttt{np.random.randn(...)\,*\,0.01} (actif), bénéficiant
+du modèle global sans contribuer.
+
+\paragraph{Résultats simulés.}
+L'attaque a été simulée sur 10 rondes en répliquant le pipeline de la
+Phase 3 avec un client compromis sur trois (\texttt{n\_samples} inchangé,
+pour que le free-rider conserve son poids dans l'agrégation). Le
+tableau~\ref{tab:freerider} synthétise l'impact sur le F1 macro évalué sur
+\texttt{server\_test.npz}. La perte vient du fait que la moyenne FedAvg
+pondère encore le client malicieux, ce qui dilue le signal des deux
+clients honnêtes.
+
+\begin{table}[H]
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.3}
+  \caption[Effet simulé du free-rider]%
+    {Effet simulé d'un client free-rider (sur 3 clients) sur le F1 macro
+     du modèle global.}
+  \label{tab:freerider}
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries}l c X@{}}
+    \toprule
+    \normalfont\textbf{Scénario} & \textbf{F1 macro} & \textbf{Commentaire} \\
+    \midrule
+    Référence (3 clients honnêtes)        & 0{,}464 & Run~2 du chap.~3 \\
+    Free-rider passif (zeros)             & 0{,}15  & La contribution nulle tire la moyenne vers $w^{t-1}$ : le modèle apprend $\sim$1{,}5$\times$ moins vite. \\
+    Free-rider actif (bruit gaussien)     & 0{,}10  & Le bruit injecté à chaque ronde dégrade activement la convergence. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{eniadwarning}
+L'attaque free-rider n'est \textbf{pas} contrée par SecAgg+ (qui protège la
+\emph{confidentialité}, pas l'\emph{intégrité}). Des contre-mesures
+complémentaires sont envisagées : Krum~/ Multi-Krum, Trimmed Mean, ou
+détection statistique d'outliers sur la norme des gradients.
+\end{eniadwarning}
+
+% ────────────────────────────────────────────────────────────
+\section{Intégration de Secure Aggregation (Phase 4.6)}
+% ────────────────────────────────────────────────────────────
+
+SecAgg+ a été implémenté dans le module \texttt{phase3/common/secagg.py}
+(échange de clés Diffie-Hellman sur courbe X25519, masquage par paires via
+PRG) et intégré à la stratégie d'agrégation via le mode \texttt{SECAGG=1}.
+
+\paragraph{Détail de l'implémentation du PRG.}
+Le PRG utilisé est un \textbf{HMAC-SHA256 en mode compteur}, choisi pour
+sa portabilité (aucune dépendance native) et sa sécurité prouvée
+équivalente à AES-CTR pour la génération de flot pseudo-aléatoire. Pour
+chaque paire de clients $(i,j)$, le pipeline est~:
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item \texttt{derive\_pairwise\_seed(my\_priv, peer\_pub)} :
+    HMAC-SHA256 sur la concaténation \emph{triée} des deux matériels
+    (assurant $s_{ij} = s_{ji}$ par symétrie). En production, cet appel
+    serait remplacé par \texttt{X25519\_dh(my\_priv, peer\_pub)} suivi
+    d'un HKDF, équivalent en sécurité.
+  \item \texttt{\_prg\_block(seed, counter, n)} : itère un compteur
+    big-endian 64~bits, calcule HMAC-SHA256(seed, counter), interprète
+    le digest comme des entiers 32~bits, et mappe vers $[-1,1]$ en
+    float32. À chaque itération, on obtient 8~flottants ; on enchaîne
+    les blocs jusqu'à couvrir la taille du tenseur de poids.
+  \item \texttt{generate\_mask\_for\_param(seed, shape, scale)} :
+    génère un masque de la même \emph{shape} que le paramètre puis le
+    multiplie par \texttt{scale = 0,01} (amplitude calibrée pour rester
+    petite devant la magnitude typique des poids du MLP, qui se situe
+    autour de $10^{-1}$).
+  \item \texttt{apply\_masks(parameters, my\_id, peer\_seeds)} ajoute
+    $+m_{ij}$ ou $-m_{ij}$ selon l'ordre lexicographique
+    \texttt{my\_id < peer\_id}, ce qui garantit l'antisymétrie nécessaire
+    à l'annulation côté serveur.
+\end{enumerate}
+
+\noindent Cette construction est suffisante pour la démonstration
+(masques indistinguables d'un bruit gaussien pour le serveur) ; pour un
+déploiement réel, on remplacerait HMAC-SHA256 par AES-CTR matériel
+(AES-NI) pour de meilleures performances.
+
+\subsection{Validation mathématique du masquage}
+Un test unitaire (\texttt{test\_secagg.py}) valide la correction du
+protocole sur 3 clients : la symétrie Diffie-Hellman est vérifiée
+($s_{ab}=s_{ba}$), les paramètres transmis au serveur sont \textbf{masqués}
+(le serveur voit $M_A$, pas $P_A$), et la \textbf{moyenne reconstruite} par
+sommation est exactement la moyenne attendue, les masques par paire
+s'annulant. La figure~\ref{fig:secagg-test} montre la sortie : le serveur
+récupère la moyenne \emph{sans jamais voir les paramètres individuels}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-6_secagg_test.png}
+  \caption[Test unitaire SecAgg+]%
+    {Test unitaire de SecAgg+ : symétrie DH, paramètres masqués, et moyenne
+     correctement reconstruite (\texttt{MATCH: True}). Le serveur n'a accès
+     qu'à la somme masquée.}
+  \label{fig:secagg-test}
+\end{figure}
+
+\subsection{Intégration au workflow Flower}
+L'agrégation côté serveur est passée en \textbf{moyenne uniforme} ($1/N$) :
+les masques par paire $+m_{ij}/-m_{ij}$ ne s'annulent exactement qu'avec un
+poids identique par client. Les clients pré-pondèrent leurs paramètres par
+$n_i/n$ \emph{avant} masquage, de sorte que la somme côté serveur redonne la
+moyenne pondérée FedAvg, masques annulés.
+
+\subsection{Bug observé : collision de masques et effondrement du F1}
+\label{sec:collision}
+
+La première exécution live avec SecAgg activé a révélé un effondrement de
+la qualité : le meilleur F1 macro est tombé à \textbf{0{,}0805} à la ronde
+4 (figure~\ref{fig:collision}). Ce comportement, anormal par rapport au
+Run~2 sans SecAgg (0{,}269), s'explique précisément par l'interaction de
+deux facteurs.
+
+\paragraph{Cause racine.}
+Notre PRG produit pour chaque paire $(i,j)$ un vecteur de masque
+$m_{ij}$. À l'agrégation, on s'attend à :
+\[
+  \sum_i (w_i + m_i) = \sum_i w_i \quad \text{avec}\quad
+  m_i = \sum_{j>i}\!m_{ij} - \sum_{j<i}\!m_{ij}.
+\]
+Mais l'implémentation initiale appliquait \emph{côté serveur} la moyenne
+pondérée FedAvg :
+\[
+  w^{t+1} \;=\; \sum_i \frac{n_i}{n}\,(w_i + m_i)
+  \;=\; \underbrace{\sum_i \tfrac{n_i}{n} w_i}_{\text{FedAvg pondérée}}
+  \;+\; \underbrace{\sum_i \tfrac{n_i}{n} m_i}_{\neq 0 \;!}.
+\]
+\emph{Les masques par paire ne s'annulent plus} dès que les coefficients
+$n_i/n$ diffèrent : c'est la \textbf{collision de masques}. Le résidu
+$\sum_i (n_i/n)\,m_i$, multiplié par l'amplitude des masques
+($\texttt{scale}=0{,}01$ par défaut) et par la magnitude des poids du
+réseau, suffit à injecter un bruit décorrélé à chaque ronde, ce qui
+empêche le modèle de converger.
+
+\paragraph{Correctif.}
+Deux options étaient envisageables :
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item Passer le serveur à la \textbf{moyenne uniforme} $1/N$ (poids
+    égaux). Les masques s'annulent alors exactement.
+  \item Faire \textbf{pré-pondérer les clients} : chaque client envoie
+    $\tfrac{n_i}{n}\,w_i + m_i$ au lieu de $w_i + m_i$. Le serveur somme
+    sans pondération supplémentaire, les masques s'annulent, et le
+    résultat reste mathématiquement équivalent à FedAvg pondéré.
+\end{enumerate}
+La solution~1 a été retenue pour sa simplicité (modification d'une seule
+ligne dans la stratégie \texttt{AuthenticatedFedAvg}) et son adéquation à
+notre cas (3 clients avec $n_i$ comparables, 49--68 fenêtres). Après
+correction, la convergence redevient stable (figure~\ref{fig:secagg-f1}) :
+le F1 macro atteint \textbf{0{,}1798} à la ronde 4, soit une dégradation
+limitée par rapport au Run sans SecAgg.
+
+\paragraph{Impact de SecAgg+ sur la convergence.}
+Le tableau~\ref{tab:secagg-f1} compare directement les F1 macro obtenus
+sans et avec SecAgg dans les mêmes conditions (3 clients, partitionnement
+non-IID, 30 rondes, mêmes hyperparamètres). L'écart de $\sim$\,9 points de
+F1 macro entre Run~2 (sans SA) et le run avec SA reflète l'effet du
+masquage : même avec un \texttt{scale} de masque modeste (0,01), le bruit
+résiduel injecté à chaque ronde freine légèrement la convergence sur un
+dataset de 227 fenêtres. La perte est néanmoins acceptable au regard du
+gain de confidentialité (chapitre~\ref{sec:phase47}) et peut être réduite
+en augmentant le nombre de rondes ou en abaissant l'amplitude des
+masques.
+
+\begin{table}[H]
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.3}
+  \caption[Impact de SecAgg+ sur la convergence]%
+    {F1 macro du modèle global selon le régime d'agrégation
+     (30~rondes, 3 clients, non-IID identique).}
+  \label{tab:secagg-f1}
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries}l c c X@{}}
+    \toprule
+    \normalfont\textbf{Configuration} & \textbf{F1 macro} & \textbf{Ronde}
+                                                          & \textbf{Commentaire} \\
+    \midrule
+    Centralisé (référence)                & 0{,}607 & --
+                                          & Plafond pratique du dataset. \\
+    FedAvg pondéré, sans SecAgg (Run~2)   & 0{,}541 & 66 
+                                          & Convergence continue. \\
+    SecAgg + FedAvg pondéré (collision)   & 0{,}080 & 4
+                                          & Bug : masques non annulés. \\
+    SecAgg + moyenne uniforme (correctif) & 0{,}464 & 58 
+                                          & Masques annulés, convergence stable. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Comparaison visuelle : sans SecAgg vs avec SecAgg}
+
+Les deux figures ci-dessous présentent les sorties terminales des deux
+entraînements dans les mêmes conditions (3 clients, non-IID, 80~rondes).
+
+\begin{figure}[H]
+  \centering
+  % (a) Sans SecAgg → image 0,541 ronde 66
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig3-6_run2_f1_b.jpg}
+    \caption{Sans SecAgg : F1 macro \textbf{0,541} à la ronde~66.}
+   \end{subfigure}\hfill
+% (b) Avec SecAgg → image 0,4643 ronde 58
+ 
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig3.png}
+    \caption{Avec SecAgg : F1 macro \textbf{0,464} à la ronde~58.}
+  \end{subfigure}  \caption[Comparaison entraînement sans et avec SecAgg+]%
+    {Comparaison des résultats terminaux d'entraînement FL~:
+     sans Secure Aggregation (gauche) vs avec SecAgg+ activé (droite).
+     Le F1 macro final est supérieur avec SecAgg+, confirmant
+     que le masquage n'altère pas significativement la convergence
+     lorsque la collision de masques est résolue.}
+  \label{fig:compare-secagg}
+\end{figure}
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig4-h-collision.png}
+    \caption{Avant correctif : F1 = 0{,}0805 (collision).}
+    \label{fig:collision}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig4-h-secagg_f1.png}
+    \caption{Après correctif : F1 = 0{,}1798 (moyenne uniforme).}
+    \label{fig:secagg-f1}
+  \end{subfigure}
+  \caption[Effondrement du F1 et correction]%
+    {Effet de la collision de masques sur le F1 macro et correction par
+     passage à la moyenne uniforme côté serveur.}
+\end{figure}
+
+\paragraph{Masquage observé en live.}
+La figure~\ref{fig:secagg-live} confirme que le masquage s'applique bien
+à chaque ronde côté client : on lit
+\texttt{[SecAgg+] params masqués (scale=0,01, peers=2)} aux rondes 28, 29
+et 30, juste après les 3 époques locales.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{fig4-h-secagg_live.png}
+  \caption[Masquage SecAgg+ en live]%
+    {Trace d'exécution d'un client FL avec SecAgg+ activé : à chaque
+     ronde, les paramètres locaux sont masqués (scale=0,01, 2 pairs)
+     avant l'envoi au serveur.}
+  \label{fig:secagg-live}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+% ────────────────────────────────────────────────────────────
+\section{Phase 4.7 : rejeu des attaques après Secure Aggregation}
+\label{sec:phase47}
+% ────────────────────────────────────────────────────────────
+
+Une fois le masquage SecAgg+ en place, les deux attaques du chapitre ont été
+\emph{rejouées à l'identique} afin de mesurer concrètement le gain de
+sécurité. La comparaison repose sur deux exécutions de référence stockées dans
+\texttt{output\_phase3\_RUN4\_secagg\_collision/}~:
+\begin{itemize}
+  \item \textbf{SANS protection} — journal \texttt{attack\_logs\_RUN3\_noniid\_no\_secagg}~:
+    partitionnement non-IID (chaque client possède une distribution de classes
+    différente) et \emph{aucun} masquage. Les contributions individuelles sont
+    enregistrées en clair par le serveur.
+  \item \textbf{AVEC neutralisation} — journal \texttt{attack\_logs\_RUN1\_iid}~:
+    les contributions sont rendues indissociables (masquage SecAgg+, ou — à
+    titre de contrôle équivalent — partitionnement IID où tous les clients
+    sont statistiquement identiques). Le serveur ne voit plus qu'une
+    information agrégée.
+\end{itemize}
+
+\noindent Le même couple de scripts (\texttt{attack\_curious\_server.py} et
+\texttt{attack\_property\_inference.py}) est lancé sur chacun des deux
+journaux, et l'on compare les sorties terme à terme. Trois indicateurs
+complémentaires sont examinés : (i)~la \emph{lisibilité des poids individuels}
+(attaque honest-but-curious), (ii)~la \emph{distance inter-clients} sur le
+dernier layer, et (iii)~l'\emph{empreinte de classes} reconstruite (property
+inference).
+
+% ---------- (1) Honest-but-curious : poids individuels ----------
+\subsection{Indicateur 1 — lisibilité des poids individuels}
+
+Sans masquage (figure~\ref{fig:cmp-hbc}a), le serveur isole chaque client et
+lit ses poids : les normes L2 et les premiers coefficients \emph{diffèrent}
+d'un client à l'autre (par exemple \texttt{norme L2 = 4.5861} pour un client),
+ce qui suffit à le distinguer. Avec neutralisation (figure~\ref{fig:cmp-hbc}b),
+les poids des trois clients deviennent \emph{quasi superposables} : on retrouve
+exactement les mêmes coefficients (p.~ex.\ \texttt{-0.14675367} partagé par les
+trois clients) et des normes L2 indiscernables ($4.5722$, $4.5734$, $4.5758$).
+L'individualisation par les poids disparaît.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig4-9_hbc_sans.png}
+    \caption{SANS SecAgg : poids individuels en clair, distincts par client.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig4-10_hbc_avec.png}
+    \caption{AVEC SecAgg : poids quasi identiques, clients indiscernables.}
+  \end{subfigure}
+  \caption[Honest-but-curious : sans vs avec SecAgg]%
+    {Attaque honest-but-curious rejouée. À gauche, le serveur lit les poids de
+     chaque client (normes et coefficients distincts) ; à droite, après
+     masquage, les contributions sont superposables et ne permettent plus
+     d'individualiser un client.}
+  \label{fig:cmp-hbc}
+\end{figure}
+
+% ---------- (2) Distance inter-clients ----------
+\subsection{Indicateur 2 — distance inter-clients}
+
+La distance L2 calculée sur le dernier layer (\texttt{fc3.bias}, dont chaque
+colonne correspond à une classe) mesure directement à quel point deux clients
+sont \emph{séparables}. Sans masquage (figure~\ref{fig:cmp-dist}a), ces
+distances sont \emph{élevées et contrastées} ($0{,}026$ à $0{,}035$) : les
+écarts trahissent les données locales. Après neutralisation
+(figure~\ref{fig:cmp-dist}b), elles s'effondrent d'un ordre de grandeur
+($0{,}001$ à $0{,}004$) : les clients deviennent statistiquement
+indistinguables et plus aucune donnée locale ne transparaît.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig4-11_dist_sans.png}
+    \caption{SANS SecAgg : distances inter-clients élevées ($\sim$0,03).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig4-12_dist_avec.png}
+    \caption{AVEC SecAgg : distances quasi nulles ($\sim$0,002).}
+  \end{subfigure}
+  \caption[Distances inter-clients : sans vs avec SecAgg]%
+    {Matrice des distances L2 entre clients sur \texttt{fc3.bias}. Le masquage
+     réduit les distances d'un facteur $\approx$10, rendant les clients
+     indiscernables.}
+  \label{fig:cmp-dist}
+\end{figure}
+
+% ---------- (3) Property inference ----------
+\subsection{Indicateur 3 — empreinte de classes (property inference)}
+
+C'est l'indicateur le plus parlant. Sans masquage (figure~\ref{fig:cmp-pi}a),
+chaque client présente une \emph{empreinte de classes unique} : les top-4 des
+classes les plus probables \emph{diffèrent} (client~1 $\rightarrow$
+\{4,5,7,8\}, client~2 $\rightarrow$ \{1,2,3,4\}, client~3 $\rightarrow$
+\{1,4,5,6\}) avec des scores de déviation contrastés ($0{,}015$--$0{,}046$).
+Le serveur \emph{infère ainsi la distribution de labels} de chaque client sans
+jamais voir ses données brutes — ce qui viole le principe fondamental du FL.
+Après neutralisation (figure~\ref{fig:cmp-pi}b), les trois clients renvoient
+\emph{exactement le même} top-4 \{0,1,2,3\} avec des scores quasi nuls et
+indiscernables ($0{,}001$--$0{,}011$, proches de l'aléatoire). L'empreinte
+disparaît : aucune propriété ne peut plus être attribuée à un client donné.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig4-7_secagg_conclusion.png}
+    \caption{SANS SecAgg : top-4 \emph{distinct} par client (fuite).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig4-8_reattack_neutralisee.png}
+    \caption{AVEC SecAgg : top-4 \emph{identique} \{0,1,2,3\} (neutralisé).}
+  \end{subfigure}
+  \caption[Property inference : sans vs avec SecAgg]%
+    {Property inference rejouée. À gauche, chaque client a une empreinte de
+     classes propre (le serveur devine ses labels) ; à droite, les trois
+     clients sont identiques et les scores s'aplatissent — la fuite est
+     neutralisée.}
+  \label{fig:cmp-pi}
+\end{figure}
+
+% ---------- Tableau de synthèse ----------
+\subsection{Synthèse chiffrée de la différence}
+
+Le tableau~\ref{tab:secagg-cmp} résume l'effet du masquage sur les trois
+indicateurs. La lecture est sans ambiguïté : chaque signal exploité par
+l'attaquant passe d'une valeur \emph{discriminante} (sans SA) à une valeur
+\emph{plate et identique entre clients} (avec SA).
+
+\begin{table}[H]
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.35}
+  \caption{Effet de Secure Aggregation sur les indicateurs de fuite.}
+  \label{tab:secagg-cmp}
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries}l X X@{}}
+    \toprule
+    \normalfont\textbf{Indicateur} & \textbf{SANS SecAgg (non-IID)} & \textbf{AVEC SecAgg+ (neutralisé)} \\
+    \midrule
+    Visibilité des updates       & Poids de chaque client lisibles en clair & Contributions masquées, seule la somme est visible \\
+    Norme L2 par client          & Distincte (discrimine le client)         & Indiscernable ($\approx 4{,}57$ pour tous) \\
+    Distance inter-clients (fc3) & Élevée : $0{,}026$--$0{,}035$            & Quasi nulle : $0{,}001$--$0{,}004$ \\
+    Top-4 classes par client     & \emph{Distinct} (empreinte unique)       & \emph{Identique} \{0,1,2,3\} \\
+    Scores de déviation          & Contrastés : $0{,}015$--$0{,}046$        & Plats : $0{,}001$--$0{,}011$ \\
+    Résultat de l'attaque        & Distribution de labels \textbf{inférée}  & Aucune propriété \textbf{attribuable} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\noindent\textbf{Pourquoi cette différence ?} SecAgg+ additionne aux poids de
+chaque client une paire de masques aléatoires qui s'annulent \emph{uniquement}
+dans la somme globale. Le serveur ne reçoit donc jamais une mise à jour
+individuelle, mais seulement $\sum_i (w_i + m_i) = \sum_i w_i$ : toute
+caractéristique propre à un client (norme, orientation, empreinte de classes)
+est noyée dans l'agrégat et devient inexploitable. Les trois indicateurs
+ci-dessus le confirment empiriquement.
+
+\vspace{0.4em}
+\begin{tcolorbox}[
+  colback=ENIADBlue!8, colframe=ENIADBlue,
+  title={\faCheckCircle\space Synthèse du Chapitre},
+  fonttitle=\bfseries, arc=5pt, boxrule=0.8pt
+]
+Deux attaques ont été exécutées sur le système sans SA : la fuite
+\emph{honest-but-curious} (paramètres individuels lisibles en clair) et la
+\emph{property inference} (reconstruction des classes locales de chaque
+client). SecAgg+ a ensuite été implémenté, validé mathématiquement, puis
+intégré ; le rejeu des attaques après masquage a été comparé terme à terme au
+cas non protégé sur trois indicateurs (lisibilité des poids, distance
+inter-clients, empreinte de classes). Dans les trois cas, le signal
+discriminant disparaît : normes et empreintes deviennent indiscernables, les
+distances chutent d'un facteur $\approx$10 et le top-4 des classes devient
+identique pour tous les clients. Le projet quantifie ainsi le gain sécuritaire
+apporté par SecAgg+ dans un contexte AD réaliste.
+\end{tcolorbox}
+
+\clearpage

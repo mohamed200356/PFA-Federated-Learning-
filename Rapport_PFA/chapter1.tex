@@ -1,0 +1,322 @@
+% ============================================================
+%  CHAPITRE 1 — ÉTAT DE L'ART ET CONTEXTE THÉORIQUE
+% ============================================================
+\chapter[État de l'art]{État de l'art et contexte théorique}
+
+\begin{eniadnote}
+Ce chapitre présente, dans une perspective ingénieur-cybersécurité, les
+notions nécessaires à la compréhension du projet. Sont abordés
+successivement l'architecture d'Active Directory, les protocoles
+d'authentification LDAP, Kerberos et NTLM, puis les fondements du
+Federated Learning et du protocole de Secure Aggregation.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Active Directory : architecture et fonctionnement}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Définition et composants fondamentaux}
+Active Directory (AD) est le service d'annuaire de Microsoft introduit avec
+Windows~2000~\cite{msadds}. Il centralise la gestion des identités
+(utilisateurs, ordinateurs), des autorisations et de la politique de
+sécurité à l'échelle d'une organisation. AD est structuré autour d'une
+forêt (le périmètre de sécurité le plus large), composée d'un ou plusieurs
+domaines reliés par des relations de confiance, chacun divisé en Unités
+d'Organisation (OU) hiérarchiques.
+
+\subsection{Le Domain Controller}
+Un \textbf{Domain Controller} (DC) est un serveur Windows qui exécute le
+rôle Active Directory Domain Services (AD~DS) et héberge la base de
+l'annuaire \texttt{NTDS.dit}. Tout DC fournit l'authentification
+(Kerberos, NTLM), la réplication multi-maître, le service DNS associé au
+domaine et l'application des stratégies de groupe (GPO). Pour la
+disponibilité, un domaine doit comporter au moins deux DC : c'est
+exactement la topologie retenue dans ce projet (DC01 principal, DC02 de
+secours).
+
+\subsection{Rôles FSMO}
+Cinq rôles dits \textbf{FSMO} (Flexible Single Master Operations) sont
+détenus par un seul DC à la fois afin d'éviter les conflits sur des
+opérations sensibles : Schema Master, Domain Naming Master, RID Master,
+PDC Emulator et Infrastructure Master.
+
+% ────────────────────────────────────────────────────────────
+\section{Protocoles d'annuaire et d'authentification}
+% ────────────────────────────────────────────────────────────
+
+\subsection{LDAP}
+Le \textbf{Lightweight Directory Access Protocol} (LDAP) est le protocole
+d'accès aux annuaires X.500. Dans AD, chaque objet (utilisateur, machine,
+groupe) possède un \emph{Distinguished Name} unique (ex.
+\texttt{CN=Mehdi,OU=FL-Users,DC=nord,DC=corp}). Les attributs clés pour la
+sécurité incluent \texttt{userAccountControl}, \texttt{servicePrincipalName}
+(SPN), \texttt{memberOf} et \texttt{userPassword} (jamais lisible en
+clair). Les requêtes peuvent être chiffrées via LDAPS (TLS sur le port
+636).
+
+\subsection{Kerberos}
+\textbf{Kerberos} est le protocole d'authentification par défaut
+d'AD~\cite{rfc4120}. Il repose sur un Key Distribution Center (KDC)
+hébergé sur les DC, qui délivre des tickets cryptés plutôt que de
+transmettre des mots de passe. Le flux canonique est : (1) le client
+demande un TGT au service AS, (2) présente ce TGT au service TGS pour
+obtenir un ticket de service, et (3) présente ce ticket au service cible.
+Les attaques documentées incluent le \emph{Kerberoasting} (T1558.003)
+ciblant les SPN avec chiffrement RC4-HMAC, l'\emph{AS-REP Roasting}
+(T1558.004) sur les comptes \texttt{DONT\_REQ\_PREAUTH}, et la
+\emph{Pass-the-Ticket} (T1550.003).
+
+\subsection{NTLM}
+\textbf{NTLM} est le protocole legacy fondé sur un schéma
+challenge/response. Bien qu'il soit progressivement déprécié, il reste
+exploitable dans les environnements mixtes. Les attaques associées
+comprennent le \emph{Pass-the-Hash} (T1550.002), le LLMNR poisoning et le
+relay via des outils comme Responder et Impacket.
+
+\subsection{Cartographie MITRE ATT\&CK et contexte d'incidents}
+\label{sec:mitre}
+Les techniques abordées dans ce projet appartiennent toutes à la matrice
+\emph{Enterprise} de MITRE ATT\&CK et figurent parmi les plus observées
+dans les rapports annuels d'incidents (Mandiant M-Trends, Verizon DBIR,
+CrowdStrike Global Threat Report).
+
+\begin{table}[H]
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.3}
+  \caption[Techniques MITRE couvertes]%
+    {Techniques MITRE ATT\&CK couvertes par le projet et contexte
+     opérationnel.}
+  \label{tab:mitre}
+  \begin{tabularx}{\textwidth}{@{}l l X@{}}
+    \toprule
+    \textbf{ID} & \textbf{Technique} & \textbf{Contexte opérationnel} \\
+    \midrule
+    T1558.003 & Kerberoasting   & Vol de tickets TGS de comptes de service à SPN ;
+                                 utilisé dans plus de la moitié des intrusions AD
+                                 documentées par Mandiant en raison de la facilité
+                                 d'obtenir un secret crackable hors-ligne. \\
+    T1558.004 & AS-REP Roasting & Cible les comptes \texttt{DONT\_REQ\_PREAUTH} ;
+                                 exploite une mauvaise configuration héritée
+                                 (comptes legacy) particulièrement courante dans
+                                 les domaines de plus de 10 ans d'âge. \\
+    T1550.002 & Pass-the-Hash   & Rejeu du hash NTLM extrait de LSASS ; vecteur
+                                 historique du mouvement latéral, omniprésent dans
+                                 les chaînes ransomware (Ryuk, Conti, LockBit). \\
+    T1003.001 & OS Credential Dumping : LSASS Memory &
+                                 Extraction directe des secrets en mémoire (Mimikatz,
+                                 dumpert, comsvcs.dll) ; étape préalable à T1550 et
+                                 T1003.006. \\
+    T1003.006 & OS Credential Dumping : DCSync &
+                                 Réplication malveillante des secrets du domaine ;
+                                 mène au \emph{Golden Ticket} (T1558.001). \\
+    T1557.001 & LLMNR/NBT-NS Poisoning &
+                                 Capture de NTLMv2 par usurpation de résolution de
+                                 noms ; vecteur d'entrée fréquent en pentest
+                                 interne. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+Ces techniques se combinent en chaînes d'intrusion typiques : reconnaissance
+(BloodHound) $\rightarrow$ obtention d'un secret hors-ligne (T1558)
+$\rightarrow$ mouvement latéral (T1550) $\rightarrow$ extraction des secrets
+du domaine (T1003) $\rightarrow$ persistance (Golden Ticket). C'est cette
+même séquence que le détecteur fédéré apprend à reconnaître à partir des
+événements Windows (4624/4625, 4768/4769, 4672, 4624 Type~3/10, etc.).
+
+% ────────────────────────────────────────────────────────────
+\section{Federated Learning}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Motivation et définition}
+Le \textbf{Federated Learning} (FL) est un paradigme d'apprentissage
+distribué dans lequel $K$ clients entraînent un modèle localement et
+n'envoient au serveur que les paramètres du modèle. Le serveur agrège ces
+paramètres pour produire un modèle global ensuite redistribué. Aucune
+donnée brute ne quitte les clients, ce qui répond aux contraintes
+réglementaires (RGPD) et de confidentialité opérationnelle.
+
+\subsection{Algorithme FedAvg}
+L'algorithme de référence est \textbf{FedAvg}~\cite{mcmahan2017}. À chaque
+ronde $t$, le serveur envoie les poids globaux $w^{t}$ aux clients
+sélectionnés ; chaque client $k$ effectue $E$ époques de SGD locaux et
+renvoie $w^{t+1}_{k}$ ; le serveur calcule la moyenne pondérée :
+
+\begin{equation}
+  w^{t+1} = \sum_{k=1}^{K} \frac{n_k}{n}\, w^{t+1}_{k},
+  \label{eq:fedavg}
+\end{equation}
+
+\noindent où $n_k$ est la taille du dataset local du client $k$ et
+$n = \sum_{k} n_k$.
+
+\subsection{Menaces contre le FL}
+Quatre familles d'attaques sont identifiées dans la littérature :
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Honest-but-Curious server} : le serveur applique
+    correctement le protocole, mais inspecte chaque update individuel pour
+    inférer les propriétés des données locales (\emph{Property Inference}).
+  \item \textbf{Membership Inference Attack
+    (MIA)}~\cite{shokri2017,nasr2019} : un adversaire ayant accès au modèle
+    final (ou aux updates intermédiaires) cherche à déterminer si un
+    enregistrement donné a fait partie de l'ensemble d'entraînement. Le
+    signal exploité est la confiance plus élevée du modèle sur les
+    échantillons vus que sur les échantillons inédits. En contexte AD, une
+    MIA réussie peut révéler la présence d'un événement ou d'un compte
+    spécifique dans les journaux d'un site. Cette menace est centrale en FL
+    car le serveur d'agrégation, mais aussi tout client qui télécharge le
+    modèle global, peut tenter l'attaque.
+  \item \textbf{Free-Rider} : un client malicieux soumet des poids
+    aléatoires ou nuls pour bénéficier du modèle global sans contribuer.
+  \item \textbf{Gradient Inversion}~\cite{geiping2020} : le serveur
+    reconstruit un échantillon d'entraînement à partir d'un gradient
+    observé.
+\end{itemize}
+
+% ────────────────────────────────────────────────────────────
+\section{Secure Aggregation}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Objectif et principe}
+Le protocole \textbf{Secure Aggregation}~\cite{bonawitz2017} neutralise la
+première et la troisième menace : le serveur ne reçoit que la somme
+masquée des updates, sans pouvoir isoler les contributions individuelles.
+Le principe repose sur des secrets partagés par paires :
+
+\begin{enumerate}[leftmargin=1.8em, itemsep=3pt]
+  \item Chaque paire de clients $(i,j)$ s'échange un secret commun
+    $s_{ij}$ via Diffie-Hellman sur courbe elliptique (X25519). Par
+    construction, $s_{ij} = s_{ji}$.
+  \item Chaque client $i$ ajoute à ses paramètres le masque :
+    \begin{equation}
+      m_i = \sum_{j>i} \mathrm{PRG}(s_{ij}) - \sum_{j<i} \mathrm{PRG}(s_{ij}).
+      \label{eq:mask}
+    \end{equation}
+  \item Le serveur somme les $K$ contributions masquées : les masques par
+    paire s'annulent et il ne reste que $\sum_i w_i$.
+\end{enumerate}
+
+\subsubsection*{Détail des briques cryptographiques}
+
+\paragraph{Échange de clés X25519.}
+X25519 est l'instance recommandée de l'échange Diffie-Hellman elliptique
+sur la courbe Curve25519~\cite{bernstein2006,rfc7748}. Chaque client $i$
+génère une paire $(sk_i, pk_i)$ où $pk_i = sk_i \cdot G$, publie $pk_i$ au
+serveur, et calcule pour chaque autre client $j$ le secret partagé
+\(z_{ij} = sk_i \cdot pk_j = sk_j \cdot pk_i\) (commutativité de la courbe).
+Ce secret n'est jamais transmis sur le réseau : la sécurité repose sur la
+difficulté du problème du logarithme discret elliptique (ECDLP) et sur
+le \emph{Computational Diffie-Hellman Assumption} sur Curve25519, pour
+lesquels aucune attaque pratique n'est connue. Une dérivation HKDF est
+ensuite appliquée à $z_{ij}$ pour produire la graine $s_{ij}$ utilisée par
+le PRG.
+
+\paragraph{Générateur pseudo-aléatoire (PRG).}
+Le PRG instancie un flot pseudo-aléatoire à partir de la graine $s_{ij}$
+de 256~bits. Plusieurs constructions sont équivalentes en sécurité :
+\texttt{AES-CTR}, ChaCha20 ou un PRF en mode compteur fondé sur HMAC. Dans
+notre implémentation (\texttt{phase3/common/secagg.py}), le PRG est
+construit comme \texttt{HMAC-SHA256(seed,\,counter)} (mode compteur sur 64
+bits) : à chaque itération du compteur, on obtient un bloc pseudo-aléatoire
+de 256~bits que l'on convertit en flottants float32 dans $[-1,\,1]$. La
+graine elle-même est dérivée par \texttt{HKDF-SHA256} appliquée à un
+matériel symétrique partagé entre les deux clients
+(\texttt{derive\_pairwise\_seed}), de sorte que $s_{ij} = s_{ji}$. Le flot
+est étendu à la longueur du vecteur de poids du modèle (de l'ordre de
+quelques milliers de coefficients), si bien que $\mathrm{PRG}(s_{ij})$ a
+exactement la même forme que $w_i$.
+
+\paragraph{Sécurité sémantique.}
+SecAgg+ assure la \emph{sécurité sémantique} suivante : pour le serveur,
+toute contribution individuelle $w_i + m_i$ est computationnellement
+indistinguable d'un vecteur aléatoire uniforme, dès lors qu'il existe au
+moins un client honnête dans le voisinage de masquage. Formellement, sous
+l'hypothèse CDH sur X25519 et de la sécurité du PRG, aucun adversaire
+polynomial ne peut distinguer la sortie réelle d'une sortie simulée
+(propriété de \emph{simulability} démontrée dans~\cite{bonawitz2017}). La
+robustesse aux abandons (dropouts) est gérée par un schéma de partage de
+secret de Shamir qui permet de reconstruire les masques manquants au-delà
+d'un seuil $t$ de participants.
+
+\subsection{Variante SecAgg+}
+\textbf{SecAgg+} améliore la complexité de communication : chaque client ne
+partage des masques qu'avec un sous-ensemble de $k$ voisins (graphe
+régulier), ramenant le coût de $O(N^2)$ à $O(N\cdot k)$. Cette variante,
+intégrée nativement à Flower~1.13~\cite{beutel2020}, est celle visée dans
+la phase~4.6 du projet.
+
+\subsection{SecAgg vs Differential Privacy : complémentarité}
+\label{sec:secagg-vs-dp}
+SecAgg et la \emph{Differential Privacy} (DP)~\cite{dwork2014,abadi2016}
+répondent à deux modèles d'adversaire distincts et sont
+\textbf{complémentaires} plutôt que substituables.
+
+\begin{table}[H]
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.35}
+  \caption{Modèles d'adversaire couverts par SecAgg vs DP.}
+  \label{tab:secagg-vs-dp}
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries}l X X@{}}
+    \toprule
+    \normalfont\textbf{Critère} & \textbf{Secure Aggregation (SecAgg+)} & \textbf{Differential Privacy (DP-SGD)} \\
+    \midrule
+    Adversaire protégé contre   & Serveur d'agrégation curieux qui voit
+                                   chaque update individuel. & Tout adversaire
+                                   ayant accès au modèle final ou à des updates,
+                                   y compris un autre client. \\
+    Granularité de la protection & Protège les \emph{updates individuels} ;
+                                   l'agrégat reste exact. & Protège les
+                                   \emph{enregistrements} : ajoute du bruit
+                                   garantissant qu'un échantillon donné ne change
+                                   pas significativement la sortie. \\
+    Garantie formelle            & Indistinguabilité computationnelle (CDH + PRG). &
+                                   $(\varepsilon,\delta)$-DP : borne quantifiable
+                                   sur la fuite par enregistrement. \\
+    Impact sur la convergence    & Aucune dégradation théorique ; masques exacts. &
+                                   Dégradation contrôlée par $\varepsilon$ (compromis
+                                   utilité/privée). \\
+    Menace résiduelle            & Une MIA contre le \emph{modèle global} reste
+                                   possible. & Un serveur peut quand même observer
+                                   les updates individuels si DP est appliquée
+                                   au niveau utilisateur seulement. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\noindent
+SecAgg protège donc la \emph{phase d'agrégation} (le serveur ne voit plus
+les updates), tandis que DP protégerait la \emph{phase d'inférence} (le
+modèle global publié n'aurait pas trop mémorisé un enregistrement
+particulier). Une pile complète conjugue idéalement les deux : DP-SGD
+côté client pour borner la fuite par échantillon, puis SecAgg+ pour cacher
+les contributions individuelles au serveur. Ce projet implémente SecAgg+
+et identifie l'ajout de DP comme une piste d'extension
+(\S~Perspectives).
+
+% ────────────────────────────────────────────────────────────
+\section{Place de l'intégration PKI / RADIUS}
+% ────────────────────────────────────────────────────────────
+
+Notre architecture insère SA dans une chaîne de \emph{défense en
+profondeur} : la PKI (mTLS) protège la confidentialité \emph{en transit},
+RADIUS protège l'authenticité des participants (groupe FL-Participants), et
+SA protège la confidentialité \emph{au point de terminaison serveur}. Cette
+articulation est détaillée aux chapitres~\ref{chap:infra}
+et~\ref{chap:fl}.
+
+\vspace{0.8em}
+\begin{tcolorbox}[
+  colback=ENIADBlue!8, colframe=ENIADBlue,
+  title={\faCheckCircle\space Synthèse du Chapitre},
+  fonttitle=\bfseries, arc=5pt, boxrule=0.8pt
+]
+Ce chapitre a posé les fondations théoriques du projet : le rôle central
+d'Active Directory et de Kerberos, les principes du Federated Learning et
+de son algorithme FedAvg, ainsi que les menaces qui pèsent sur le FL et la
+contre-mesure cryptographique qu'est Secure Aggregation. Le chapitre
+suivant détaille le déploiement concret de l'infrastructure.
+\end{tcolorbox}
+
+\clearpage

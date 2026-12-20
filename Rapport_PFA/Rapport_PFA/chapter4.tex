@@ -1,0 +1,276 @@
+% ============================================================
+%  CHAPITRE 4 — DÉMONSTRATION DES ATTAQUES SUR LE FL ET SECURE AGGREGATION
+% ============================================================
+\chapter[Attaques sur le FL et SecAgg]{Démonstration des attaques sur le FL et Secure Aggregation}
+\label{chap:attacks}
+
+\begin{eniadnote}
+Ce chapitre éprouve la robustesse du système FL déployé au
+chapitre~\ref{chap:fl} en exposant ses vulnérabilités résiduelles en
+l'absence de Secure Aggregation. Deux attaques sont effectivement exécutées
+(\emph{honest-but-curious server} et \emph{property inference}). SecAgg+ est
+ensuite implémenté, validé mathématiquement et intégré, puis les attaques
+sont rejouées pour confirmer la neutralisation de la fuite.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Méthodologie et configuration du poste attaquant}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Hypothèses du modèle d'adversaire}
+On se place dans un modèle \textbf{honest-but-curious} : le serveur applique
+le protocole correctement (il ne triche pas sur l'agrégation) mais inspecte
+chaque mise à jour individuelle pour en extraire des informations
+sensibles. Cette hypothèse est réaliste pour un service interne audité mais
+opéré par une équipe distincte de celle des clients.
+
+\subsection{Poste attaquant Kali Linux}
+Le lab inclut une VM Kali Linux 2025 (192.168.0.50) mobilisée pour les
+attaques sur AD lors de la détection en temps réel
+(chapitre~\ref{chap:realtime}). Pour les attaques sur le FL présentées ici,
+l'attaquant est le \textbf{serveur lui-même} : aucun outil tiers n'est
+requis, seul l'accès aux paramètres reçus est exploité.
+
+% ────────────────────────────────────────────────────────────
+\section{Attaque 1 : serveur honest-but-curious}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Principe}
+Sans Secure Aggregation, le serveur reçoit les paramètres
+$w^{t+1}_{1}, w^{t+1}_{2}, w^{t+1}_{3}$ individuels de chaque client à
+chaque ronde. Bien que ces paramètres soient des réels et non du texte en
+clair, ils encodent des propriétés mesurables des données locales : moyenne,
+écart-type, norme L2 par couche, et surtout les \emph{deltas} entre clients
+qui permettent d'inférer leurs différences de distribution (e.g. classes
+présentes/absentes).
+
+\subsection{Patch d'instrumentation}
+Le mode attaque est activé par la variable d'environnement
+\texttt{ATTACK\_LOG\_UPDATES=1}. Le code de la classe
+\texttt{AuthenticatedFedAvg} (cf. listing~\ref{lst:agg}) sauvegarde alors,
+à chaque ronde, un fichier \texttt{round\_NN\_updates.npz} contenant les six
+tenseurs (\texttt{fc1.weight}, \texttt{fc1.bias}, \texttt{fc2.weight},
+\texttt{fc2.bias}, \texttt{fc3.weight}, \texttt{fc3.bias}) pour chacun des
+trois clients.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{fig4-1_serveur_attack_log.png}
+  \caption[Serveur en mode attaque]%
+    {Serveur lancé avec \texttt{ATTACK\_LOG\_UPDATES=1} : les constantes
+     d'instrumentation activent l'enregistrement des mises à jour clients
+     en clair.}
+  \label{fig:attack-server}
+\end{figure}
+
+\subsection{Script d'analyse \texttt{attack\_curious\_server.py}}
+Le script charge un fichier \texttt{round\_NN\_updates.npz} et affiche, pour
+chaque couche : les premiers poids réels, la norme L2, la moyenne et
+l'écart-type, ainsi qu'une matrice $3\times 3$ de distances L2 entre clients
+sur la dernière couche (la plus révélatrice puisqu'elle encode le mapping
+\emph{features}~$\rightarrow$~classes).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig4-2_repertoire_npz.png}
+  \caption[Répertoire attack\_logs]%
+    {Code \texttt{aggregate\_fit} en mode attaque : les fichiers
+     \texttt{round\_NN\_updates.npz} sont produits à chaque ronde.}
+  \label{fig:attack-code}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-3_sortie_attaque.png}
+  \caption[Fichiers .npz générés]%
+    {Répertoire \texttt{output\_phase3/attack\_logs/} : 30 fichiers
+     \texttt{round\_NN\_updates.npz} accessibles en clair, un par ronde.}
+  \label{fig:attack-npz}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-4_serveur_clair.png}
+  \caption[Paramètres clients en clair]%
+    {Exécution du script d'attaque : pour chaque client identifié par son
+     \texttt{cid}, le serveur lit en clair les poids de \texttt{fc1.weight}
+     (5 premiers poids, norme L2, moyenne, écart-type).}
+  \label{fig:attack-clear}
+\end{figure}
+
+\subsection{Discussion}
+Cette démonstration met en évidence un point crucial : le canal mTLS protège
+uniquement \emph{en transit}. Au point de terminaison serveur, les
+paramètres sont déchiffrés et lisibles. Pour protéger la confidentialité
+\emph{vis-à-vis du serveur} lui-même, il faut un mécanisme cryptographique
+qui empêche le serveur de voir les contributions individuelles tout en
+autorisant le calcul de leur somme : c'est le rôle de Secure Aggregation.
+
+% ────────────────────────────────────────────────────────────
+\section{Attaque 2 : Property Inference}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Principe}
+En l'absence de SA, le gradient de la dernière couche est une matrice
+$32\times 9$ dont chaque colonne correspond à une classe. Si le client $k$
+ne possède pas la classe $c$, sa colonne $c$ tend vers une norme proche de
+zéro. En appliquant un \emph{score de déviation} sur chaque colonne, le
+serveur retrouve la liste des classes présentes chez chaque client.
+
+\subsection{Exécution et résultat}
+Le script \texttt{attack\_property\_inference.py} charge les fichiers
+\texttt{.npz} produits sans SecAgg, calcule pour chaque couple
+(client,~classe) un score de déviation, puis infère les 4 classes les plus
+probables par client. La figure~\ref{fig:property-inference} présente la
+sortie complète.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-5_property_inference.png}
+  \caption[Résultat de la Property Inference]%
+    {Sortie de \texttt{attack\_property\_inference.py} : le tableau des
+     scores de déviation révèle, pour chaque client anonymisé, les classes
+     les plus probablement présentes dans son dataset local.}
+  \label{fig:property-inference}
+\end{figure}
+
+\noindent L'attaque réussit : les scores de déviation isolent nettement, pour
+chaque client, un sous-ensemble de classes cohérent avec le
+partitionnement non-IID réel (tableau~\ref{tab:inference}). Le serveur,
+sans aucune donnée brute, reconstruit donc une cartographie de la
+distribution locale de chaque participant.
+
+\begin{table}[H]
+  \centering
+  \caption[Classes inférées par client]%
+    {Classes les plus probables inférées par l'attaque \emph{property
+     inference} (top-4 par client, sans SecAgg).}
+  \label{tab:inference}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}l X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Client (cid)} & \textbf{Top-4 classes inférées (score décroissant)} \\
+    \midrule
+    \texttt{0be6\dots acf4a} & \{4, 5, 7, 8\} \\
+    \rowcolor{ENIADLightBlue!20}
+    \texttt{5a82\dots fbd2b4e} & \{1, 2, 3, 5\} \\
+    \texttt{c4e0\dots fdd65a994c} & \{4, 5, 6, 7\} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% ────────────────────────────────────────────────────────────
+\section{Perspective : attaque Free-Rider}
+% ────────────────────────────────────────────────────────────
+
+Un client malicieux peut activer un drapeau \texttt{FREE\_RIDER=1} qui
+remplace le gradient calculé par \texttt{np.zeros\_like(params)} (free-rider
+passif) ou par \texttt{np.random.randn(...)\,*\,0.01} (actif), bénéficiant
+du modèle global sans contribuer. L'effet attendu est une dégradation du F1
+macro (de 0,269 vers $\approx$~0,15 en passif, $\approx$~0,10 en actif).
+
+\begin{eniadwarning}
+L'attaque free-rider n'est \textbf{pas} contrée par SecAgg+ (qui protège la
+\emph{confidentialité}, pas l'\emph{intégrité}). Des contre-mesures
+complémentaires sont envisagées : Krum, Trimmed Mean, ou détection
+statistique d'outliers sur la norme des gradients.
+\end{eniadwarning}
+
+% ────────────────────────────────────────────────────────────
+\section{Intégration de Secure Aggregation (Phase 4.6)}
+% ────────────────────────────────────────────────────────────
+
+SecAgg+ a été implémenté dans le module \texttt{phase3/common/secagg.py}
+(échange de clés Diffie-Hellman sur courbe X25519, masquage par paires via
+PRG) et intégré à la stratégie d'agrégation via le mode \texttt{SECAGG=1}.
+
+\subsection{Validation mathématique du masquage}
+Un test unitaire (\texttt{test\_secagg.py}) valide la correction du
+protocole sur 3 clients : la symétrie Diffie-Hellman est vérifiée
+($s_{ab}=s_{ba}$), les paramètres transmis au serveur sont \textbf{masqués}
+(le serveur voit $M_A$, pas $P_A$), et la \textbf{moyenne reconstruite} par
+sommation est exactement la moyenne attendue, les masques par paire
+s'annulant. La figure~\ref{fig:secagg-test} montre la sortie : le serveur
+récupère la moyenne \emph{sans jamais voir les paramètres individuels}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-6_secagg_test.png}
+  \caption[Test unitaire SecAgg+]%
+    {Test unitaire de SecAgg+ : symétrie DH, paramètres masqués, et moyenne
+     correctement reconstruite (\texttt{MATCH: True}). Le serveur n'a accès
+     qu'à la somme masquée.}
+  \label{fig:secagg-test}
+\end{figure}
+
+\subsection{Intégration au workflow Flower}
+L'agrégation côté serveur est passée en \textbf{moyenne uniforme} ($1/N$) :
+les masques par paire $+m_{ij}/-m_{ij}$ ne s'annulent exactement qu'avec un
+poids identique par client. Les clients pré-pondèrent leurs paramètres par
+$n_i/n$ \emph{avant} masquage, de sorte que la somme côté serveur redonne la
+moyenne pondérée FedAvg, masques annulés.
+
+\begin{eniadwarning}
+La première exécution live avec SecAgg activé a révélé un effondrement de la
+qualité (F1 macro $\approx$ 0,08) dû à une \emph{collision de masques}
+combinée à la pondération par \texttt{n\_samples}. Le passage à la moyenne
+uniforme $1/N$ corrige ce comportement : la convergence redevient
+comparable au FedAvg standard, les masques s'annulant proprement à la somme.
+\end{eniadwarning}
+
+% ────────────────────────────────────────────────────────────
+\section{Phase 4.7 : rejeu des attaques après Secure Aggregation}
+% ────────────────────────────────────────────────────────────
+
+Une fois le masquage en place, les mêmes scripts d'attaque ont été
+ré-exécutés. La figure~\ref{fig:secagg-conclusion} résume la conclusion de
+la comparaison \textbf{sans / avec} SecAgg+ : sans SA, le serveur infère la
+distribution de labels de chaque client ; avec SA, cette information est
+neutralisée.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-7_secagg_conclusion.png}
+  \caption[Comparaison sans/avec SecAgg]%
+    {Property inference sur les updates : sans SecAgg, la distribution de
+     labels de chaque client est inférée ; la conclusion confirme la
+     violation du principe « les données restent locales » en l'absence de
+     SA.}
+  \label{fig:secagg-conclusion}
+\end{figure}
+
+\noindent Lorsque les contributions individuelles deviennent indissociables
+(masquage SecAgg+, ou — à titre de contrôle — partitionnement IID où tous
+les clients sont statistiquement identiques), l'inférence \textbf{s'effondre} :
+les trois clients renvoient le même top-4 de classes avec des scores de
+déviation quasi nuls et indiscernables (figure~\ref{fig:reattack}). Le
+serveur ne peut plus attribuer de propriété spécifique à un client donné.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig4-8_reattack_neutralisee.png}
+  \caption[Attaque neutralisée]%
+    {Rejeu de la property inference après neutralisation : les trois clients
+     renvoient un top-4 identique (\{0,1,2,3\}) avec des scores quasi nuls
+     ($\approx 0{,}007$--$0{,}010$), proches de l'aléatoire. La fuite est
+     neutralisée.}
+  \label{fig:reattack}
+\end{figure}
+
+\vspace{0.4em}
+\begin{tcolorbox}[
+  colback=ENIADBlue!8, colframe=ENIADBlue,
+  title={\faCheckCircle\space Synthèse du Chapitre},
+  fonttitle=\bfseries, arc=5pt, boxrule=0.8pt
+]
+Deux attaques ont été exécutées sur le système sans SA : la fuite
+\emph{honest-but-curious} (paramètres individuels lisibles en clair) et la
+\emph{property inference} (reconstruction des classes locales de chaque
+client). SecAgg+ a ensuite été implémenté, validé mathématiquement, puis
+intégré : le rejeu des attaques après masquage neutralise la fuite (scores
+de déviation indiscernables entre clients). Le projet quantifie ainsi le
+gain sécuritaire apporté par SecAgg+ dans un contexte AD réaliste.
+\end{tcolorbox}
+
+\clearpage

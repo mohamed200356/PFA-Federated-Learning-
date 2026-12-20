@@ -1,0 +1,112 @@
+% ============================================================
+%  INTRODUCTION GÉNÉRALE
+% ============================================================
+\chapter*{Introduction Générale}
+\addcontentsline{toc}{chapter}{Introduction Générale}
+\markboth{Introduction Générale}{Introduction Générale}
+
+% ────────────────────────────────────────────────────────────
+\section*{Contexte}
+% ────────────────────────────────────────────────────────────
+
+Les organisations modernes reposent largement sur \textbf{Active
+Directory} (AD) pour la gestion des identités, des accès et de la
+politique de sécurité. Cette omniprésence en fait une cible privilégiée :
+la majorité des intrusions documentées comportent une phase de mouvement
+latéral et d'élévation de privilèges au sein de l'annuaire. Détecter ces
+actions exige une analyse fine et continue des journaux d'audit (Security,
+Sysmon, PowerShell), mais ces journaux contiennent également des données
+sensibles (noms de comptes, ressources internes, motifs d'accès), ce qui
+rend leur centralisation à des fins d'apprentissage délicate.
+
+Le \textbf{Federated Learning} (FL) constitue une réponse pertinente :
+chaque machine entraîne un modèle localement et ne transmet que les
+paramètres appris, jamais les données brutes. Cependant, sans mécanisme
+cryptographique supplémentaire, un serveur \emph{honest-but-curious} peut
+encore inférer des propriétés sensibles à partir de ces paramètres. Le
+protocole \textbf{Secure Aggregation} (SA, Bonawitz et
+al.,~2017)~\cite{bonawitz2017} ajoute une couche de masquage par paires
+garantissant que le serveur ne voit que la somme des contributions, jamais
+les contributions individuelles.
+
+% ────────────────────────────────────────────────────────────
+\section*{Objectifs du projet}
+% ────────────────────────────────────────────────────────────
+
+Ce PFA poursuit quatre objectifs articulés autour d'un fil conducteur :
+déployer une infrastructure réaliste, lui adjoindre un FL sécurisé, en
+démontrer les limites et activer la contre-mesure.
+
+\begin{itemize}[leftmargin=2.2em, itemsep=4pt]
+  \item[\textcolor{ENIADOrange}{\ding{118}}]
+    \textbf{O1.} Déployer une infrastructure Active Directory complète sur
+    ESXi (DC01, DC02, 3 clients Windows, FL~Server Ubuntu, machine Kali)
+    incluant DNS, GPO, AD~CS et NPS~RADIUS.
+  \item[\textcolor{ENIADOrange}{\ding{118}}]
+    \textbf{O2.} Concevoir et implémenter un système de Federated Learning
+    authentifié (Flower~1.13 + RADIUS + mTLS) capable d'entraîner un MLP
+    multi-classes sur des données non-IID partitionnées entre 3 clients.
+  \item[\textcolor{ENIADOrange}{\ding{118}}]
+    \textbf{O3.} Démontrer expérimentalement, sur l'infrastructure
+    déployée, la vulnérabilité du serveur \emph{honest-but-curious} en
+    l'absence de Secure Aggregation.
+  \item[\textcolor{ENIADOrange}{\ding{118}}]
+    \textbf{O4.} Intégrer SecAgg+, déployer le modèle fédéré en
+    \textbf{détection temps réel} et valider la détection d'attaques
+    réelles lancées depuis Kali Linux.
+\end{itemize}
+
+% ────────────────────────────────────────────────────────────
+\section*{Méthodologie}
+% ────────────────────────────────────────────────────────────
+
+Le projet a suivi une méthodologie incrémentale en plusieurs phases
+(figure~\ref{fig:phases}) : préparation des données Mordor (Phase~1),
+entraînement centralisé de référence (Phase~2), déploiement de
+l'infrastructure FL sécurisée (Phase~3-4), démonstration des attaques sans
+SA (Phase~4.5), intégration de SecAgg+ (Phase~4.6), rejeu des attaques
+avec SA (Phase~4.7) et enfin détection en temps réel (Phase~5) avant la
+rédaction finale (Phase~6).
+
+\begin{figure}[H]
+  \centering
+  \begin{tikzpicture}[
+    phase/.style={rectangle, rounded corners=3pt, draw=ENIADBlue,
+      fill=#1, text=white, minimum width=11.5cm, minimum height=0.72cm,
+      font=\small\bfseries, align=left, inner xsep=10pt},
+    node distance=0.28cm and 0pt
+  ]
+    \node[phase=ENIADBlue]                     (p1) {Phase 1 — Données Mordor / OTRF \hfill \faCheckCircle};
+    \node[phase=ENIADBlue, below=of p1]        (p2) {Phase 2 — Baseline centralisé \hfill \faCheckCircle};
+    \node[phase=ENIADBlue, below=of p2]        (p3) {Phase 3-4 — Infra FL + runs live \hfill \faCheckCircle};
+    \node[phase=ENIADBlue, below=of p3]        (p4) {Phase 4.5 — Attaques sans SA \hfill \faCheckCircle};
+    \node[phase=ENIADBlue, below=of p4]        (p5) {Phase 4.6 — Intégration SecAgg+ \hfill \faCheckCircle};
+    \node[phase=ENIADBlue, below=of p5]        (p6) {Phase 4.7 — Rejeu des attaques avec SA \hfill \faCheckCircle};
+    \node[phase=ENIADBlue, below=of p6]        (p7) {Phase 5 — Détection temps réel \hfill \faCheckCircle};
+    \node[phase=ENIADOrange, below=of p7]      (p8) {Phase 6 — Rapport final \hfill \faSpinner};
+  \end{tikzpicture}
+  \caption[Découpage du projet en phases]%
+    {Découpage du projet en phases. En bleu : terminées ;
+     en orange : rédaction finale en cours.}
+  \label{fig:phases}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section*{Plan du rapport}
+% ────────────────────────────────────────────────────────────
+
+Le rapport est organisé en six chapitres. Le \textbf{chapitre~1} pose les
+fondements théoriques (AD, Kerberos, NTLM, FL, SecAgg). Le
+\textbf{chapitre~2} détaille le déploiement de l'infrastructure :
+virtualisation ESXi, contrôleurs de domaine, organisation logique, PKI et
+RADIUS. Le \textbf{chapitre~3} présente l'implémentation du système de
+Federated Learning : préparation des données, architecture du serveur et
+des clients, authentification mutuelle, entraînement live et résultats. Le
+\textbf{chapitre~4} expose la démonstration des attaques sur le FL et
+l'intégration de Secure Aggregation. Le \textbf{chapitre~5} décrit le
+déploiement du modèle fédéré en détection temps réel et sa validation face
+à des attaques réelles. Le \textbf{chapitre~6} exécute les attaques
+classiques sur Active Directory et présente leur durcissement. Une
+conclusion générale dresse le bilan et trace les perspectives.
+
+\clearpage

@@ -1,0 +1,152 @@
+% ============================================================
+%  DÉDICACE
+% ============================================================
+\chapter*{Dédicace}
+\addcontentsline{toc}{chapter}{Dédicace}
+\markboth{Dédicace}{Dédicace}
+
+\begin{center}
+\itshape
+À nos familles, pour leur soutien indéfectible\\
+et leurs sacrifices tout au long de ce parcours.\\[1em]
+À nos enseignants de l'ENIAD Berkane qui ont su\\
+transmettre la passion du savoir et la rigueur scientifique.\\[1em]
+À tous ceux qui croient en nous.
+\end{center}
+
+\clearpage
+
+% ============================================================
+%  REMERCIEMENTS
+% ============================================================
+\chapter*{Remerciements}
+\addcontentsline{toc}{chapter}{Remerciements}
+\markboth{Remerciements}{Remerciements}
+
+Nous tenons à exprimer notre profonde gratitude à toutes les personnes
+qui ont contribué, de près ou de loin, à la réalisation de ce projet.
+
+Nos sincères remerciements s'adressent en premier lieu à
+\textbf{Pr. BAKRAOUY Zineb}, notre encadrante pédagogique, pour sa
+disponibilité, ses précieux conseils et son suivi rigoureux tout au long
+de ce travail.
+
+Nous remercions l'ensemble du corps enseignant de l'\textbf{ENIAD Berkane}
+pour la qualité de la formation dispensée, ainsi que pour l'environnement
+propice à l'apprentissage qu'ils ont su créer.
+
+Nos remerciements vont également aux \textbf{membres du jury} pour
+l'intérêt qu'ils portent à ce travail en acceptant de l'évaluer.
+
+Enfin, nous remercions nos familles pour leur soutien moral constant et
+leurs encouragements qui nous ont permis de mener ce projet à terme.
+
+\clearpage
+
+% ============================================================
+%  RÉSUMÉ — FRANÇAIS
+% ============================================================
+\chapter*{Résumé}
+\addcontentsline{toc}{chapter}{Résumé}
+\markboth{Résumé}{Résumé}
+
+La sécurité des infrastructures \textbf{Active Directory} (AD) constitue
+un enjeu majeur pour toute organisation, compte tenu du rôle central que
+joue l'annuaire dans la gestion des identités et des accès. Ce projet de
+fin d'année propose une architecture qui combine un déploiement AD
+réaliste avec un système de détection d'attaques entraîné par
+\textbf{Federated Learning} (FL) et protégé par \textbf{Secure
+Aggregation} (SA), de façon à préserver la confidentialité des journaux
+d'audit utilisés pour l'apprentissage.
+
+La première phase déploie une infrastructure AD complète dans un
+environnement ESXi~7.0 comprenant un contrôleur de domaine principal
+(DC01) et un contrôleur secondaire (DC02) sous Windows Server~2022, une
+autorité de certification FL-ROOT-CA (AD~CS) délivrant des certificats par
+auto-enrollment, et un serveur RADIUS (NPS) chargé de la
+pré-authentification des participants au sein du groupe FL-Participants.
+
+La deuxième phase implémente, au-dessus de cette infrastructure, un
+système FL fondé sur le framework \textbf{Flower~1.13} : trois clients
+Windows entraînent collectivement un perceptron multi-couches (MLP)
+supervisé sur des fenêtres temporelles extraites des journaux Windows
+Security et Sysmon issus du dataset Mordor~/~OTRF. Le canal applicatif est
+protégé par TLS mutuel (mTLS), et un mécanisme de pré-authentification
+RADIUS (PAP) assure que seuls les comptes du groupe FL-Participants
+peuvent participer à l'entraînement.
+
+Plusieurs entraînements en live (3 clients) ont été menés avec succès. La
+troisième phase démontre la vulnérabilité du serveur
+\emph{honest-but-curious} en l'absence de Secure Aggregation au moyen de
+deux attaques (\emph{honest-but-curious server} et \emph{property
+inference}), puis présente l'intégration de SecAgg+ comme contre-mesure.
+Enfin, une phase de \textbf{détection en temps réel} déploie le modèle
+fédéré sur les trois clients Windows et valide sa capacité à détecter, en
+direct, des attaques réelles lancées depuis un poste Kali Linux.
+
+\vspace{0.8em}
+\begin{tcolorbox}[
+  colback=ENIADLightBlue!40, colframe=ENIADBlue,
+  title={\textbf{Mots-clés}}, fonttitle=\bfseries\small,
+  arc=4pt, boxrule=0.8pt
+]
+Active Directory, Federated Learning, Secure Aggregation, Diffie-Hellman,
+Cybersécurité, Détection d'intrusions, Kerberos, Masquage de gradients,
+MITRE ATT\&CK, Mordor~/~OTRF, RADIUS, PKI, mTLS.
+\end{tcolorbox}
+
+\clearpage
+
+% ============================================================
+%  ABSTRACT — ENGLISH
+% ============================================================
+\begin{otherlanguage}{english}
+\chapter*{Abstract}
+\addcontentsline{toc}{chapter}{Abstract}
+\markboth{Abstract}{Abstract}
+
+The security of \textbf{Active Directory} (AD) infrastructures is a
+critical concern for any organisation, given AD's central role in identity
+and access management. This final-year project couples a realistic AD
+deployment with an attack-detection system trained through
+\textbf{Federated Learning} (FL) and protected by \textbf{Secure
+Aggregation} (SA), so as to preserve the confidentiality of the audit
+logs used for training.
+
+The first phase deploys a complete AD infrastructure in an ESXi~7.0
+environment, including a primary (DC01) and a secondary (DC02) domain
+controller running Windows Server~2022, an internal Certificate Authority
+(FL-ROOT-CA, AD~CS) issuing machine certificates via auto-enrollment, and
+a RADIUS server (NPS) responsible for pre-authenticating participants of
+the FL-Participants group.
+
+The second phase builds, on top of this infrastructure, a FL system based
+on the \textbf{Flower~1.13} framework: three Windows clients collectively
+train a supervised multi-layer perceptron (MLP) on time-window features
+extracted from Windows Security and Sysmon logs taken from the
+Mordor~/~OTRF dataset. The application channel is protected by mutual TLS
+(mTLS), and a RADIUS (PAP) pre-authentication step ensures that only
+accounts of the FL-Participants group may join training.
+
+Several live training runs were carried out successfully. The third phase
+demonstrates the \emph{honest-but-curious} server's vulnerability in the
+absence of Secure Aggregation through two attacks (honest-but-curious
+server and property inference), and then presents the integration of
+SecAgg+ as the countermeasure. Finally, a \textbf{real-time detection}
+phase deploys the federated model on the three Windows clients and
+validates its ability to detect, live, real attacks launched from a Kali
+Linux host.
+
+\vspace{0.8em}
+\begin{tcolorbox}[
+  colback=ENIADLightBlue!40, colframe=ENIADBlue,
+  title={\textbf{Keywords}}, fonttitle=\bfseries\small,
+  arc=4pt, boxrule=0.8pt
+]
+Active Directory, Federated Learning, Secure Aggregation, Diffie-Hellman
+key exchange, Cybersecurity, Intrusion detection, Kerberos, Gradient
+masking, MITRE ATT\&CK, Mordor~/~OTRF, RADIUS, PKI, mTLS.
+\end{tcolorbox}
+\end{otherlanguage}
+
+\clearpage

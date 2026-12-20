@@ -1,0 +1,454 @@
+% ============================================================
+%  CHAPITRE 2 — DÉPLOIEMENT DE L'INFRASTRUCTURE ACTIVE DIRECTORY
+% ============================================================
+\chapter[Déploiement de l'infrastructure AD]{Déploiement de l'infrastructure Active Directory}
+\label{chap:infra}
+
+\begin{eniadnote}
+Ce chapitre décrit le déploiement de l'infrastructure cible. Initialement
+réalisé sur un poste local pour la mise au point, le lab a été migré vers
+un cluster ESXi~7.0 afin de disposer d'un environnement réaliste et
+reproductible. Le chapitre détaille la topologie réseau, la promotion des
+contrôleurs de domaine, l'organisation logique du domaine, le déploiement
+de la PKI et la configuration du serveur RADIUS NPS.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Architecture du laboratoire virtuel}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Plateforme de virtualisation}
+L'infrastructure repose sur un hyperviseur \textbf{VMware ESXi~7.0}
+hébergeant l'ensemble des sept machines virtuelles du lab. Les VMs ont été
+créées sous ESXi avec deux interfaces réseau : un \texttt{vSwitch} interne
+dédié au domaine \texttt{nord.corp} et un second \texttt{vSwitch} relié au
+monde extérieur pour la mise à jour et le téléchargement des paquets.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig2-1_migration_esxi.png}
+  \caption[Inventaire des VMs sur ESXi 7.0]%
+    {Migration depuis le poste local vers l'infrastructure ESXi~7.0 :
+     inventaire des sept machines virtuelles du domaine \texttt{nord.corp}.}
+  \label{fig:esxi-inventory}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig2-2_reseaux_esxi.png}
+  \caption[Réseaux ESXi du lab]%
+    {Configuration des deux réseaux ESXi : \texttt{vSwitch} interne dédié
+     au domaine et \texttt{vSwitch0} fournissant l'accès Internet.}
+  \label{fig:esxi-networks}
+\end{figure}
+
+\subsection{Topologie réseau et plan d'adressage}
+Le tableau~\ref{tab:vms} résume les machines déployées et leur rôle.
+
+\begin{table}[H]
+  \centering
+  \caption[Plan d'adressage et inventaire des VMs]%
+    {Plan d'adressage et inventaire des sept VMs du lab.}
+  \label{tab:vms}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}l l l X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Hôte} & \textbf{IP} & \textbf{OS} & \textbf{Rôle} \\
+    \midrule
+    DC01       & 192.168.0.47 & Windows Server 2022 & DC principal, AD~CS, NPS \\
+    \rowcolor{ENIADLightBlue!20}
+    DC02       & 192.168.0.48 & Windows Server 2022 & DC secondaire (réplication, DNS) \\
+    CLIENT01   & 192.168.0.41 & Windows 10/11 & Client FL (utilisateur \texttt{Hacker}) \\
+    \rowcolor{ENIADLightBlue!20}
+    CLIENT02   & 192.168.0.42 & Windows 10/11 & Client FL (utilisateur \texttt{Victim1}) \\
+    CLIENT03   & 192.168.0.43 & Windows 10/11 & Client FL (utilisateur \texttt{Victim2}) \\
+    \rowcolor{ENIADLightBlue!20}
+    FL~Server  & 192.168.0.1  & Ubuntu Server 22 & Auth HTTPS + Flower gRPC + mTLS \\
+    Kali       & 192.168.0.50 & Kali 2025 & Poste pentest (Phases 4.5+ et 5) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+La figure~\ref{fig:vm-creation} montre la création effective des VMs DC01,
+DC02 et CLIENT01 dans la console ESXi.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.6\textwidth]{fig2-3_creation_vms.png}
+  \caption[Création des VMs dans la console ESXi]%
+    {Création des VMs DC01, DC02 et CLIENT01 dans la console de
+     virtualisation.}
+  \label{fig:vm-creation}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section{Déploiement des contrôleurs de domaine}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Promotion de DC01 et création du domaine nord.corp}
+DC01 a été promu contrôleur principal du domaine \texttt{nord.corp} via
+l'assistant \emph{Add Roles and Features} puis le post-déploiement
+\emph{Promote this server to a domain controller}. Une nouvelle forêt a
+été créée avec \texttt{nord.corp} comme racine.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig2-4_domaine_nordcorp.png}
+  \caption[Domaine nord.corp sur DC01]%
+    {Domaine \texttt{nord.corp} créé avec succès sur DC01 (vue
+     \emph{Active Directory Users and Computers}).}
+  \label{fig:domain-created}
+\end{figure}
+
+\subsection{Promotion de DC02 en contrôleur secondaire}
+DC02 a ensuite été promu contrôleur supplémentaire du même domaine (option
+\emph{Add a domain controller to an existing domain}). La réplication AD a
+été validée via la console \texttt{repadmin /replsummary}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig2-5_dc02_secondaire.png}
+  \caption[DC02 contrôleur secondaire]%
+    {DC02 ajouté comme contrôleur secondaire (DC de secours).}
+  \label{fig:dc02}
+\end{figure}
+
+\subsection{Configuration du service DNS}
+La zone DNS principale \texttt{nord.corp} et sa zone inverse ont été créées
+sur DC01. Les enregistrements A et PTR sont mis à jour automatiquement lors
+des inscriptions de machines au domaine.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig2-6_a.png}
+    \caption{Zone directe \texttt{nord.corp}.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig2-6_b.png}
+    \caption{Zone inverse sur DC01.}
+  \end{subfigure}
+  \caption[Zones DNS du domaine]%
+    {Configuration des zones DNS directe et inverse du domaine
+     \texttt{nord.corp} sur DC01.}
+  \label{fig:dns-zones}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig2-7_a.png}
+    \caption{Enregistrements A initiaux.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig2-7_b.png}
+    \caption{Après l'ajout de CLIENT01.}
+  \end{subfigure}
+  \caption[Mise à jour automatique du DNS]%
+    {Mise à jour automatique des enregistrements DNS lors de l'ajout d'un
+     client.}
+  \label{fig:dns-auto}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section{Organisation logique du domaine}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Unités d'organisation et groupes}
+Une unité d'organisation \texttt{FL-Users} a été créée pour héberger les
+comptes de service du Federated Learning. Le groupe de sécurité
+\texttt{FL-Participants} regroupe ces comptes ; la stratégie réseau RADIUS
+filtre l'accès FL sur l'appartenance à ce groupe.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{fig2-8_ou_groupe_participants.png}
+  \caption[OU et groupe FL-Participants]%
+    {Création de l'OU \texttt{FL-Users} et du groupe \texttt{FL-Participants}
+     (membres : \texttt{Hacker}, \texttt{Victim1}, \texttt{Victim2}).}
+  \label{fig:ou-group}
+\end{figure}
+
+\subsection{Comptes utilisateurs et machines}
+Des comptes utilisateur ont été créés pour chaque membre de l'équipe et
+pour les comptes de service FL (\texttt{Hacker}, \texttt{Victim1},
+\texttt{Victim2} pour les trois clients FL). La
+figure~\ref{fig:user-create} montre la création d'un utilisateur dans la
+console Active Directory.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{fig2-9_creation_utilisateur.png}
+  \caption[Création d'un utilisateur]%
+    {Création d'un utilisateur dans le domaine \texttt{nord.corp}.}
+  \label{fig:user-create}
+\end{figure}
+
+\subsection{Validation des flux d'authentification}
+La validation a été réalisée en deux étapes : d'abord avec un poste local
+intégré au domaine, puis avec la VM CLIENT01 hébergée sur ESXi. Les figures
+suivantes montrent la jonction au domaine, l'ouverture de session avec un
+compte AD et le listing des ordinateurs membres.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig2-10_a.png}
+    \caption{Ajout d'un poste au domaine.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig2-10_b.png}
+    \caption{CLIENT01 et le poste de test visibles.}
+  \end{subfigure}
+  \caption[Jonction de machines au domaine]%
+    {Jonction de machines au domaine \texttt{nord.corp} : CLIENT01 et le
+     poste de test apparaissent dans le conteneur \texttt{Computers}.}
+  \label{fig:join-domain}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig2-11_a.png}
+    \caption{Ouverture de session (compte AD).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{fig2-11_b.png}
+    \caption{Authentification réussie sur CLIENT01.}
+  \end{subfigure}
+  \caption[Validation de l'authentification Kerberos]%
+    {Validation des flux d'authentification Kerberos : ouverture de session
+     avec un compte AD et authentification réussie sur CLIENT01.}
+  \label{fig:kerberos-auth}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.7\textwidth]{fig2-12_inventaire_ordinateurs.png}
+  \caption[Inventaire des ordinateurs membres]%
+    {Inventaire des ordinateurs membres du domaine \texttt{nord.corp}.}
+  \label{fig:computers-inventory}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section{Déploiement de l'infrastructure à clé publique (PKI)}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Pourquoi une PKI dans ce projet ?}
+Le canal applicatif Flower repose sur \textbf{TLS mutuel} (mTLS) : chaque
+client doit présenter un certificat valide pour ouvrir un canal gRPC. Une
+PKI interne, intégrée à AD via le rôle Active Directory Certificate
+Services (AD~CS), permet de délivrer ces certificats automatiquement aux
+postes inscrits dans \texttt{FL-Participants}.
+
+\subsection{Installation du rôle AD CS}
+Le rôle AD~CS a été installé sur DC01 puis configuré en autorité racine
+d'entreprise (\emph{Enterprise Root CA}), nommée \texttt{FL-ROOT-CA}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{fig2-13_installation_adcs.png}
+  \caption[Installation du rôle AD CS]%
+    {Installation du rôle Active Directory Certificate Services sur DC01.}
+  \label{fig:adcs-install}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.32\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-14_a.png}
+    \caption{Type Enterprise Root CA.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.32\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-14_b.png}
+    \caption{Nommage FL-ROOT-CA.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.32\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-14_c.png}
+    \caption{Durée de vie de la CA.}
+  \end{subfigure}
+  \caption[Configuration de FL-ROOT-CA]%
+    {Étapes de configuration de l'autorité racine \texttt{FL-ROOT-CA}.}
+  \label{fig:flrootca}
+\end{figure}
+
+\subsection{Modèle de certificat FL-Clients-Auth}
+Un nouveau modèle a été dupliqué à partir de \emph{Workstation
+Authentication} pour délivrer les certificats des clients FL. Les options
+\emph{Subject = Common Name} et \emph{Auto-enroll} ont été activées.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.32\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-15_a.png}
+    \caption{Duplication du modèle.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.32\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-15_b.png}
+    \caption{Propriétés du sujet.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.32\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-15_c.png}
+    \caption{Inscription automatique.}
+  \end{subfigure}
+  \caption[Modèle FL-Clients-Auth]%
+    {Création du modèle \texttt{FL-Clients-Auth} dans \texttt{certsrv.msc}.}
+  \label{fig:cert-template}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{fig2-16_activation_modele.png}
+  \caption[Activation du modèle sur la CA]%
+    {Activation du modèle \texttt{FL-Clients-Auth} sur l'autorité de
+     certification.}
+  \label{fig:cert-activate}
+\end{figure}
+
+\subsection{Inscription automatique via GPO}
+Une GPO de domaine a été créée pour activer la \emph{Certificate Services
+Client -- Auto-Enrollment}, ce qui pousse les clients à récupérer leur
+certificat machine au démarrage.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig2-17_gpo_autoenroll.png}
+  \caption[GPO Auto-Enrollment]%
+    {Stratégie de groupe \emph{Auto-Enrollment} appliquée aux clients FL.}
+  \label{fig:gpo-autoenroll}
+\end{figure}
+
+\subsection{Conversion DER vers PEM pour le serveur Linux}
+Le serveur FL fonctionne sous Ubuntu et utilise OpenSSL/Python pour la
+gestion mTLS. Les certificats AD~CS sont au format DER ; ils sont
+convertis en PEM avant déploiement sur le FL~Server.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.92\textwidth]{fig2-18_conversion_der_pem.png}
+  \caption[Conversion DER vers PEM]%
+    {Conversion du certificat racine DER~$\rightarrow$~PEM sur DC01 via
+     PowerShell.}
+  \label{fig:der-pem}
+\end{figure}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{fig2-19_export_certs_clients.png}
+  \caption[Export des certificats clients]%
+    {Export et conversion des certificats clients depuis le magasin
+     \texttt{LocalMachine\textbackslash My}.}
+  \label{fig:export-certs}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section{Configuration du serveur RADIUS NPS}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Rôle du serveur RADIUS dans le projet}
+Le serveur RADIUS NPS sert de \emph{pré-authentification} : le FL~Server
+relaie le couple (\texttt{user}, \texttt{password}) reçu via le canal mTLS
+vers DC01 (port UDP~1812). Seuls les comptes du groupe
+\texttt{FL-Participants} obtiennent un \emph{Access-Accept}, et donc le
+jeton de session nécessaire pour ouvrir le canal Flower gRPC.
+
+\subsection{Installation du rôle NPS}
+Le rôle NPS est installé sur DC01 puis enregistré dans AD afin de pouvoir
+lire les attributs des comptes utilisateurs.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-20_a.png}
+    \caption{Installation du rôle NPS.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-20_b.png}
+    \caption{Enregistrement du serveur NPS dans AD.}
+  \end{subfigure}
+  \caption[Mise en place du service NPS]%
+    {Installation du rôle NPS et enregistrement du serveur NPS dans AD.}
+  \label{fig:nps-install}
+\end{figure}
+
+\subsection{Déclaration du client RADIUS}
+Le FL~Server (Ubuntu, 192.168.0.1) est déclaré comme \emph{client RADIUS}
+de NPS, avec un \emph{shared secret} robuste partagé avec le code Python.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.6\textwidth]{fig2-21_client_radius_nps.png}
+  \caption[Déclaration du client RADIUS]%
+    {Déclaration du FL~Server comme client RADIUS dans NPS.}
+  \label{fig:radius-client}
+\end{figure}
+
+\subsection{Stratégie réseau FL-Policy}
+Une \emph{Network Policy} \texttt{FL-Policy} a été créée. Elle filtre les
+demandes selon (i)~l'appartenance au groupe \texttt{FL-Participants},
+(ii)~la présence du client RADIUS \texttt{FLServer}, et (iii)~l'utilisation
+de l'authentification PAP. La stratégie autorise les connexions
+correspondantes et délivre un \emph{Access-Accept}.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-22_a.png}
+    \caption{Création de la network policy.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-22_b.png}
+    \caption{Condition d'appartenance au groupe.}
+  \end{subfigure}
+
+  \vspace{0.6em}
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-22_c.png}
+    \caption{Méthode PAP autorisée.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig2-22_d.png}
+    \caption{Spécification du serveur de la CA.}
+  \end{subfigure}
+  \caption[Configuration de la FL-Policy]%
+    {Configuration détaillée de la \texttt{FL-Policy}.}
+  \label{fig:fl-policy}
+\end{figure}
+
+\subsection{Validation par test bout en bout}
+Le script Python \texttt{phase3.test\_radius} envoie un \emph{Access-Request}
+PAP au NPS pour chaque compte FL. La figure~\ref{fig:radius-validate}
+montre un \emph{Access-Accept} pour les trois clients.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig2-23_validation_radius.png}
+  \caption[Validation bout en bout RADIUS]%
+    {Validation de l'authentification RADIUS : \emph{Access-Accept} pour
+     les comptes \texttt{Hacker}, \texttt{Victim1} et \texttt{Victim2}.}
+  \label{fig:radius-validate}
+\end{figure}
+
+\vspace{0.4em}
+\begin{tcolorbox}[
+  colback=ENIADBlue!8, colframe=ENIADBlue,
+  title={\faCheckCircle\space Synthèse du Chapitre},
+  fonttitle=\bfseries, arc=5pt, boxrule=0.8pt
+]
+Au terme de ce chapitre, l'infrastructure cible est intégralement
+déployée : deux DC redondants avec DNS et GPO, une PKI interne capable de
+fournir des certificats clients via auto-enrollment, et un serveur RADIUS
+opérationnel avec une \texttt{FL-Policy} active. Cette base est mobilisée
+au chapitre suivant pour adosser le système de Federated Learning.
+\end{tcolorbox}
+
+\clearpage

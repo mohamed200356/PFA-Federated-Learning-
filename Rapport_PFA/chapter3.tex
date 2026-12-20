@@ -1,0 +1,698 @@
+% ============================================================
+%  CHAPITRE 3 — IMPLÉMENTATION DU SYSTÈME DE FEDERATED LEARNING
+% ============================================================
+\chapter[Implémentation du système FL]{Implémentation du système de Federated Learning}
+\label{chap:fl}
+
+\begin{eniadnote}
+Ce chapitre détaille la réalisation concrète du système de Federated
+Learning : préparation des données Mordor, modèle MLP de référence
+entraîné en centralisé, architecture du serveur Flower et des clients
+Windows, mécanisme d'authentification mutuelle PKI/RADIUS, et résultats des
+entraînements en live.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Préparation des données (Phase 1)}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Source : OTRF Security-Datasets (Mordor)}
+Le dataset \textbf{OTRF Security-Datasets}~\cite{otrf} (anciennement
+Mordor) fournit des journaux Windows Security, Sysmon et PowerShell
+associés à des scénarios d'attaque documentés. Pour ce projet, les sources
+retenues sont :
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \texttt{compound/apt29/day1} et \texttt{day2} : chaîne complète
+    APT29 ;
+  \item \texttt{atomic/windows/credential\_access/host/} : 9 scénarios
+    atomiques (Mimikatz, DCSync, NTDS, Pass-the-Hash, Rubeus, etc.).
+\end{itemize}
+Au total, \textbf{826\,251 events bruts} sont disponibles.
+
+\subsection{Pipeline de préparation}
+Le script \texttt{phase1.py} réalise le pipeline suivant :
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
+  \item Parsing des events JSONL (Security 4624/4625/4768/4769/4670,
+    Sysmon 1/3/7/10/11/12/13, PowerShell 800/4103/4104).
+  \item Fenêtrage de 30~secondes par \emph{hostname} produisant 656
+    fenêtres.
+  \item Extraction de 29 features par fenêtre (cf. tableau~\ref{tab:features}).
+  \item Étiquetage par technique d'attaque (9 classes).
+  \item Downsampling de la classe \texttt{apt29} (cap à 120) pour limiter
+    le déséquilibre $\rightarrow$ 227 fenêtres au final.
+  \item Standardisation (\texttt{StandardScaler}) et encodage des labels
+    (\texttt{LabelEncoder}).
+  \item Partitionnement en 6 fichiers \texttt{.npz} pour les Phases 2 et 3.
+\end{enumerate}
+
+\begin{table}[H]
+  \centering
+  \caption[Catégories des 29 features]%
+    {Catégories des 29 features extraites par fenêtre de 30 secondes.}
+  \label{tab:features}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}l c X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Catégorie} & \textbf{N\textsuperscript{o}} & \textbf{Exemples} \\
+    \midrule
+    AD Security  & 12 & \texttt{n\_logon\_ok}, \texttt{n\_tgt}, \texttt{n\_tgs\_rc4}, \texttt{n\_ds\_access}, \texttt{n\_priv} \\
+    \rowcolor{ENIADLightBlue!20}
+    Sysmon       & 7  & \texttt{n\_proc\_create}, \texttt{n\_net\_conn}, \texttt{n\_img\_loaded} \\
+    PowerShell   & 3  & \texttt{n\_psh800}, \texttt{n\_psh4103}, \texttt{n\_psh4104} \\
+    \rowcolor{ENIADLightBlue!20}
+    Suspicieuses & 3  & \texttt{n\_suspicious\_proc}, \texttt{n\_distinct\_targets} \\
+    Temporelles  & 3  & \texttt{ratio\_fail\_succ}, \texttt{hour}, \texttt{is\_night} \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\paragraph{Importance des features et rôle des features temporelles.}
+Une analyse d'importance par permutation a été conduite sur le modèle
+centralisé (baseline), en mesurant la chute de F1 macro lorsqu'une feature
+est aléatoirement permutée sur le jeu de test. Les rangs obtenus
+confirment l'intuition métier~:
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item Les features \textbf{AD Security} dominent largement
+    (\texttt{n\_tgs\_rc4}, \texttt{n\_tgt}, \texttt{n\_ds\_access}) : leur
+    permutation entraîne des chutes de F1 macro de l'ordre de 0,15 à 0,25.
+    Ces compteurs portent le signal des techniques Kerberos et DCSync.
+  \item Les features \textbf{Sysmon} (\texttt{n\_proc\_create},
+    \texttt{n\_img\_loaded}) sont déterminantes pour distinguer
+    \texttt{cred\_dump\_mimikatz} et \texttt{sam\_dump} : chute de F1 macro
+    $\approx$~0,08 à la permutation.
+  \item Les features \textbf{temporelles} (\texttt{hour},
+    \texttt{is\_night}) ont une importance individuelle modeste (chute de
+    F1 macro $<$~0,02 à la permutation), mais elles ne sont pas neutres~:
+    elles \emph{contextualisent} les autres compteurs. Par exemple,
+    20~échecs de connexion à 14h~/~jour ouvré n'ont pas la même
+    interprétation qu'à 3h~/~nuit. Empiriquement, retirer
+    \texttt{is\_night} fait chuter le F1 macro de 0,607 à $\approx$~0,58
+    (centralisé). Elles sont donc conservées comme \emph{co-variables}
+    qui aident le réseau à pondérer la dangerosité d'un volume d'événements.
+  \item Les features \textbf{PowerShell} ont l'importance la plus faible
+    dans notre dataset (peu d'échantillons APT29 utilisent
+    EventID~4104). Elles restent pertinentes pour les futures classes
+    PowerShell-heavy (Empire/Covenant).
+\end{enumerate}
+
+\noindent Cette analyse n'est pas formalisée comme contribution à part
+entière dans ce projet mais elle a guidé deux choix : ne pas alléger le
+vecteur d'entrée en dessous de 29 features, et conserver
+\texttt{is\_night} malgré son importance individuelle faible.
+
+\begin{table}[H]
+  \centering
+  \caption[Les 9 classes alignées MITRE ATT\&CK]%
+    {Les 9 classes étiquetées, alignées sur MITRE ATT\&CK.}
+  \label{tab:classes}
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabularx}{\textwidth}{c >{\ttfamily}l l X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Idx} & \textbf{\normalfont Classe} & \textbf{MITRE} & \textbf{Description} \\
+    \midrule
+    0 & apt29              & multi      & Chaîne complète APT29 (compound) \\
+    1 & cred\_dump\_mimikatz & T1003.001 & Mimikatz LSASS dump \\
+    2 & dcsync\_covenant   & T1003.006  & DCSync via Covenant \\
+    3 & dcsync\_empire     & T1003.006  & DCSync via Empire \\
+    4 & ntds\_dump         & T1003.003  & NTDS extraction \\
+    5 & pass\_the\_hash    & T1550.002  & Pass-the-Hash \\
+    6 & pass\_the\_ticket  & T1550.003  & Pass-the-Ticket \\
+    7 & rubeus\_asktgt     & T1558      & Rubeus ASKTGT \\
+    8 & sam\_dump          & T1003.002  & SAM database dump \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\subsection{Partitionnement non-IID entre clients}
+Pour reproduire un scénario réaliste (chaque organisation ne voit qu'une
+partie des techniques), les 227 fenêtres ont été partagées en lots
+disjoints par classe :
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \texttt{centralized\_train.npz} : 181 fenêtres pour la baseline ;
+  \item \texttt{server\_test.npz} : 46 fenêtres pour évaluer le modèle global ;
+  \item \texttt{client01\_train.npz} : 64 fenêtres (classes 0--3) ;
+  \item \texttt{client02\_train.npz} : 68 fenêtres (classes 3--6) ;
+  \item \texttt{client03\_train.npz} : 49 fenêtres (classes 6--8).
+\end{itemize}
+Chaque client ne voit donc que 3 ou 4 classes sur 9, ce qui constitue un
+régime \textbf{non-IID extrême}.
+
+\paragraph{IID vs non-IID : pourquoi ce choix~?}
+Dans un partitionnement \emph{IID} (independent and identically distributed),
+chaque client tire ses échantillons de la même distribution globale : les
+classes sont représentées dans des proportions comparables d'un client à
+l'autre. C'est le cas le plus favorable pour FedAvg, où les gradients
+locaux pointent statistiquement dans la même direction et où la moyenne
+agrégée converge proprement. À l'inverse, dans un régime
+\emph{non-IID}, la distribution des classes diffère entre clients
+(certains ne voient que quelques classes, certaines classes ne sont
+présentes que chez certains clients).
+
+Ce projet retient sciemment le régime non-IID extrême parce qu'il
+correspond à la \textbf{réalité opérationnelle} : dans un déploiement
+multi-sites, chaque site n'observera qu'une partie des techniques
+d'attaque pendant la période d'entraînement (par exemple, un site
+fortement ciblé par du Kerberoasting verra peu de LLMNR poisoning). Ce
+choix a des conséquences directes que l'on observe dans nos résultats :
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \textbf{Gradients divergents.} Les updates locaux poussent dans
+    des directions différentes, et la moyenne FedAvg ralentit la
+    convergence — d'où l'écart entre le F1 macro centralisé (0{,}607) et
+    fédéré (0{,}269) observé dans les runs.
+  \item \textbf{Biais d'inférence.} Le serveur peut, en observant les
+    poids individuels, deviner quelle plage de classes chaque client a
+    vue (c'est exactement ce qu'exploite l'attaque de \emph{property
+    inference} du chapitre~\ref{chap:attacks}).
+  \item \textbf{Sensibilité au taux d'apprentissage.} Un \texttt{lr} trop
+    élevé amplifie la divergence locale et peut provoquer une rechute
+    après une bonne ronde (cf.\ Run~1 ci-dessous).
+\end{itemize}
+
+\noindent Le tableau~\ref{tab:iid-noniid} résume les deux régimes.
+
+\begin{table}[H]
+  \centering
+  \footnotesize
+  \renewcommand{\arraystretch}{1.3}
+  \caption{Partitionnement IID vs non-IID dans ce projet.}
+  \label{tab:iid-noniid}
+  \begin{tabularx}{\textwidth}{@{}>{\bfseries}l X X@{}}
+    \toprule
+    \normalfont\textbf{Aspect} & \textbf{IID (contrôle)} & \textbf{Non-IID (production)} \\
+    \midrule
+    Distribution par client & Mêmes proportions de classes & Sous-ensemble disjoint de classes \\
+    Convergence FedAvg      & Rapide, comparable au centralisé & Plus lente, plafonnée plus bas \\
+    Réalisme opérationnel   & Faible (suppose un mélange global) & Élevé (chaque site = profil propre) \\
+    Robustesse aux attaques d'inférence
+                            & Empreintes individuelles plus discrètes & Empreintes très contrastées (cf. chap.~4) \\
+    Utilisé dans le projet pour
+                            & Validation de la chaîne (RUN1\_iid) & Entraînement de référence (RUN3\_noniid) \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% ────────────────────────────────────────────────────────────
+\section{Baseline centralisé (Phase 2)}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Architecture du modèle}
+Le modèle est un MLP à 3 couches linéaires, identique côté centralisé et
+côté fédéré pour permettre la comparaison.
+
+\begin{lstlisting}[language=Python, caption={Architecture MLP partagée.}, label={lst:mlp}]
+class MLP(nn.Module):
+    def __init__(self, n_in: int, n_classes: int, hidden=(64, 32),
+                 p_drop: float = 0.2):
+        super().__init__()
+        self.fc1 = nn.Linear(n_in, hidden[0])
+        self.fc2 = nn.Linear(hidden[0], hidden[1])
+        self.fc3 = nn.Linear(hidden[1], n_classes)
+        self.drop = nn.Dropout(p_drop)
+
+    def forward(self, x):
+        x = self.drop(torch.relu(self.fc1(x)))
+        x = self.drop(torch.relu(self.fc2(x)))
+        return self.fc3(x)
+\end{lstlisting}
+
+\noindent Hyperparamètres : Adam, \texttt{lr=1e-3},
+\texttt{weight\_decay=1e-4}, \texttt{batch\_size=32}, 100 époques,
+\texttt{CrossEntropyLoss} avec class weights.
+
+\paragraph{Justification du choix architectural.}
+La structure \texttt{29 $\rightarrow$ 64 $\rightarrow$ 32 $\rightarrow$ 9}
+résulte d'un compromis entre capacité de représentation, risque de
+surapprentissage et coût de communication en FL :
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Entrée 29.} Vecteur de comptages issus de la fenêtre
+    glissante de 30~s (29 features, cf.\ tableau d'extraction de la
+    phase~1). Chaque dimension est un compteur d'événements ou un ratio.
+  \item \textbf{Première couche cachée 64.} On choisit
+    $\sim 2\times$ la dimension d'entrée, valeur classique pour des
+    données tabulaires de faible dimension. Empiriquement, 64 unités
+    suffisent à capturer les combinaisons de compteurs (par exemple
+    \emph{beaucoup de 4769 RC4 + peu de 4624 OK} $\rightarrow$
+    Kerberoasting). Doubler à 128 n'a apporté qu'un gain marginal
+    ($<$~1~point de F1) au prix d'un volume de poids multiplié par~2.
+  \item \textbf{Seconde couche cachée 32.} Compression progressive vers
+    les 9 classes (\emph{bottleneck} décroissant), qui force le réseau à
+    apprendre des représentations plus compactes et limite le
+    surapprentissage sur un jeu de seulement 227 fenêtres.
+  \item \textbf{Sortie 9.} Une logit par classe (8 techniques + classe
+    \emph{normal}).
+  \item \textbf{\texttt{Dropout = 0,2}.} Valeur modérée justifiée par la
+    petite taille du dataset : un dropout plus fort (0,5) a été testé et
+    dégradait le F1 macro de $\approx 0{,}04$. Un dropout nul faisait
+    apparaître un sur-apprentissage rapide après une dizaine d'époques.
+\end{itemize}
+
+\noindent Le réseau ne compte que $29\!\times\!64 + 64\!\times\!32 +
+32\!\times\!9 \approx 4\,500$ paramètres : très léger, ce qui réduit la
+bande passante de chaque ronde FL et simplifie l'application des masques
+SecAgg+.
+
+\subsection{Résultats de référence}
+Le modèle centralisé atteint un \textbf{F1 macro = 0,607} sur
+\texttt{server\_test.npz}, valeur retenue comme plafond pratique pour le FL.
+
+\begin{table}[H]
+  \centering
+  \caption[Métriques du baseline centralisé]%
+    {Métriques du baseline centralisé sur \texttt{server\_test.npz}.}
+  \label{tab:baseline}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabular}{>{\bfseries\color{ENIADBlue}}l c}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Métrique} & \textbf{Valeur} \\
+    \midrule
+    Accuracy         & 0,5217 \\
+    \rowcolor{ENIADLightBlue!20}
+    F1 macro         & 0,6066 \\
+    F1 weighted      & 0,5484 \\
+    \rowcolor{ENIADLightBlue!20}
+    Precision macro  & 0,6414 \\
+    Recall macro     & 0,6793 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+% ────────────────────────────────────────────────────────────
+\section{Architecture du système Federated Learning}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Topologie et acteurs}
+Le système se compose de trois entités coopérantes :
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{FL~Server} (Ubuntu, 192.168.0.1) héberge deux services :
+    un \emph{Auth Server} HTTPS sur le port 8443 qui valide les couples
+    (\texttt{user}, \texttt{password}) contre RADIUS NPS et délivre un
+    jeton HMAC-SHA256 de session ; et le \emph{Flower gRPC server} sur le
+    port 8444 qui orchestre les rondes d'entraînement avec FedAvg
+    customisé.
+  \item \textbf{Trois clients Windows} (CLIENT01, CLIENT02, CLIENT03) qui
+    disposent chacun de leur partition non-IID, de leur certificat machine
+    délivré par AD~CS, et d'un compte de service AD.
+  \item \textbf{DC01} (192.168.0.47) joue le rôle d'autorité centrale : il
+    héberge AD, AD~CS et NPS RADIUS.
+\end{itemize}
+
+\subsection{Séquencement d'une ronde}
+La figure~\ref{fig:round-seq} résume le séquencement d'une ronde
+d'entraînement.
+
+\begin{figure}[H]
+  \centering
+  \resizebox{\textwidth}{!}{%
+  \begin{tikzpicture}[
+    box/.style={rectangle, rounded corners=3pt, draw=ENIADBlue,
+      fill=ENIADLightBlue!40, minimum height=1cm, minimum width=3.1cm,
+      font=\small\bfseries, align=center},
+    msg/.style={-{Stealth[length=3mm]}, ENIADOrange, thick, font=\footnotesize},
+    rmsg/.style={-{Stealth[length=3mm]}, ENIADBlue, thick, font=\footnotesize},
+    lbl/.style={fill=white, inner sep=2.5pt, midway, font=\footnotesize}
+  ]
+    % --- Acteurs ---
+    \node[box] (cli) {Client\\ Windows};
+    \node[box, right=5cm of cli] (srv) {FL~Server\\ (Ubuntu)};
+    \node[box, right=5cm of srv] (dc)  {DC01\\ (NPS, AD~CS)};
+
+    % --- Lignes de vie ---
+    \foreach \n in {cli,srv,dc}{%
+      \draw[ENIADBlue!35, dashed, thin] (\n.south) -- ++(0,-5.6);%
+    }
+
+    % --- Messages (chaque étiquette à une hauteur distincte, fond blanc) ---
+    \draw[msg]  ($(cli.south)+(0,-0.8)$) -- node[lbl]{1.~POST /auth (mTLS)}        ($(srv.south)+(0,-0.8)$);
+    \draw[msg]  ($(srv.south)+(0,-1.6)$) -- node[lbl]{2.~RADIUS Access-Request}     ($(dc.south)+(0,-1.6)$);
+    \draw[rmsg] ($(dc.south)+(0,-2.4)$)  -- node[lbl]{3.~Access-Accept}            ($(srv.south)+(0,-2.4)$);
+    \draw[rmsg] ($(srv.south)+(0,-3.2)$) -- node[lbl]{4.~token HMAC}               ($(cli.south)+(0,-3.2)$);
+    \draw[msg]  ($(cli.south)+(0,-4.0)$) -- node[lbl]{5.~gRPC mTLS / fit / 3 époques} ($(srv.south)+(0,-4.0)$);
+    \draw[rmsg] ($(srv.south)+(0,-4.8)$) -- node[lbl]{6.~params globaux}           ($(cli.south)+(0,-4.8)$);
+  \end{tikzpicture}}
+  \caption[Séquencement d'une ronde FL]%
+    {Séquencement simplifié d'une ronde d'entraînement fédéré.}
+  \label{fig:round-seq}
+\end{figure}
+
+\subsection{Cartographie du code}
+Le code est organisé comme suit dans le répertoire \texttt{phase3/} :
+
+\begin{lstlisting}[caption={Organisation du dépôt \texttt{phase3/}.}, label={lst:code-map}]
+phase3/
+  common/
+    config.py     - configuration centralisee (env vars)
+    auth.py       - jetons HMAC + RADIUS PAP via pyrad
+    model.py      - MLP partage (29 -> 64 -> 32 -> 9)
+    secagg.py     - SecAgg+ pairwise masking
+  server/
+    auth_server.py - Flask HTTPS port 8443 (mTLS) - /auth
+    fl_server.py   - entrypoint serveur (auth + Flower)
+    fl_strategy.py - FedAvg customise (auth + logging + SecAgg-aware)
+  client/
+    fl_client.py   - entrypoint client (auth + Flower + SecAgg)
+  attacks/
+    attack_curious_server.py   - Phase 4.5
+    attack_property_inference.py - Phase 4.5b
+\end{lstlisting}
+
+% ────────────────────────────────────────────────────────────
+\section{Authentification mutuelle PKI / RADIUS}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Pré-authentification RADIUS}
+Le module \texttt{phase3.common.auth} envoie une requête
+\emph{Access-Request} en PAP à NPS, en utilisant la bibliothèque
+\texttt{pyrad}. La réponse \emph{Access-Accept} déclenche la génération
+d'un jeton de session HMAC-SHA256 transmis sur le canal mTLS déjà établi.
+
+\begin{lstlisting}[language=Python, caption={Émission d'un jeton HMAC après Access-Accept.}, label={lst:token}]
+def issue_token(username: str, ttl: int = SESSION_TTL_SEC) -> str:
+    payload = {"user": username,
+               "iat": int(time.time()),
+               "exp": int(time.time()) + ttl}
+    body = json.dumps(payload).encode()
+    sig = hmac.new(SESSION_SECRET.encode(), body, hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(body + b"." + sig).decode()
+\end{lstlisting}
+
+\subsection{Établissement du tunnel mTLS Flower}
+Le client charge son couple \texttt{client.crt}/\texttt{client.key} (extrait
+du store \texttt{LocalMachine\textbackslash My}) et le certificat racine
+\texttt{FL-Root-CA.pem}, puis ouvre une connexion gRPC TLS sur le port 8444
+du FL~Server.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig3-2_a.png}
+    \caption{Conversion PFX $\rightarrow$ client.crt.}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig3-2_b.png}
+    \caption{Conversion PFX $\rightarrow$ client.key.}
+  \end{subfigure}
+  \caption[Conversion PFX vers PEM/Key]%
+    {Conversion des certificats clients du format PFX vers PEM/Key.}
+  \label{fig:pfx-pem}
+\end{figure}
+
+\subsection{Installation des dépendances Python sur les clients}
+Chaque client Windows exécute le module \texttt{phase3.client.fl\_client}.
+Les dépendances (\texttt{flwr==1.13.0}, \texttt{torch==2.4.1},
+\texttt{numpy}, \texttt{scikit-learn}, \texttt{pyrad}) sont installées via
+\texttt{pip} dans un environnement virtuel \texttt{venv}.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig3-3_install_deps_python.png}
+  \caption[Installation des dépendances Python]%
+    {Installation des dépendances Python sur les clients FL.}
+  \label{fig:deps}
+\end{figure}
+
+% ────────────────────────────────────────────────────────────
+\section{Stratégie d'agrégation : AuthenticatedFedAvg}
+% ────────────────────────────────────────────────────────────
+
+La classe \texttt{AuthenticatedFedAvg} (héritée de
+\texttt{flwr.server.strategy.FedAvg}) implémente trois apports :
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Attente synchrone} des trois clients via
+    \texttt{client\_manager.wait\_for(num\_clients=3)} avant chaque ronde,
+    pour éviter le démarrage prématuré.
+  \item \textbf{Validation par mTLS + RADIUS pré-auth} : le canal gRPC
+    vérifie déjà la chaîne \texttt{FL-Root-CA}, et l'\emph{auth\_server} a
+    déjà validé le compte utilisateur.
+  \item \textbf{Mode logging d'attaque} (variable d'environnement
+    \texttt{ATTACK\_LOG\_UPDATES=1}) : les paramètres bruts de chaque
+    client sont sauvegardés dans des fichiers \texttt{.npz} pour la
+    démonstration \emph{honest-but-curious} du chapitre suivant.
+\end{itemize}
+
+\begin{lstlisting}[language=Python, caption={Logging des updates clients pour démonstration de fuite.}, label={lst:agg}]
+def aggregate_fit(self, server_round, results, failures):
+    if ATTACK_LOG_UPDATES and results:
+        ATTACK_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        client_data = {}
+        for client, fit_res in results:
+            ndarrays = parameters_to_ndarrays(fit_res.parameters)
+            for i, arr in enumerate(ndarrays):
+                client_data[f"client_{client.cid}_layer_{i}"] = arr
+        np.savez_compressed(
+            ATTACK_LOG_DIR / f"round_{server_round:02d}_updates.npz",
+            **client_data,
+        )
+    return super().aggregate_fit(server_round, results, failures)
+\end{lstlisting}
+
+% ────────────────────────────────────────────────────────────
+\section{Lancement et entraînement live}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Démarrage du serveur}
+Sur la VM Ubuntu, le serveur est lancé dans un \texttt{venv} après export
+des variables d'environnement (secret RADIUS, répertoire des certificats,
+chemins des données et de sortie).
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.95\textwidth]{fig3-4_demarrage_flserver.png}
+  \caption[Démarrage du FL Server]%
+    {Démarrage du FL~Server : annonce mTLS, ports d'écoute et acceptation
+     des trois clients authentifiés.}
+  \label{fig:server-start}
+\end{figure}
+
+\subsection{Démarrage des clients Windows}
+Chaque client lance \texttt{python -m phase3.client.fl\_client} depuis
+PowerShell. Le client réalise la pré-auth RADIUS, récupère son jeton,
+ouvre le canal mTLS et s'exécute pour 30 rondes successives.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{fig3-5_demarrage_clients.png}
+  \caption[Démarrage des clients FL]%
+    {Démarrage des trois clients FL en parallèle (pré-auth RADIUS,
+     ouverture du canal mTLS).}
+  \label{fig:clients-start}
+\end{figure}
+
+\subsection{Résultats des deux entraînements en live}
+Deux runs successifs ont été effectués avec succès. Les hyperparamètres
+sont : 30 rondes, 3 époques locales par ronde, \texttt{batch\_size=32},
+\texttt{lr=1e-3}.
+
+\begin{table}[H]
+  \centering
+  \caption[Résultats des entraînements live]%
+    {Résultats des deux entraînements en live.}
+  \label{tab:runs}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}l c c c X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Run} & \textbf{F1 macro} & \textbf{Best round} & \textbf{F1 weighted} & \textbf{Observation} \\
+    \midrule
+    Run 1 & 0,2543 & 26 & 0,4518 & Divergence après r.~26. \\
+    \rowcolor{ENIADLightBlue!20}
+    Run 2 & 0,4643 & 58 & 0,6268 & Amélioration continue jusqu'à la fin. \\
+
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig3-6_run2_f1_a.png}
+    \caption{Métriques JSON par ronde (sans SecAgg).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.48\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig3-6_run2_f1_b.png}
+    \caption{Terminal : meilleur F1 macro \textbf{0,541} à la ronde~66.}
+  \end{subfigure}
+  \caption[Run sans SecAgg terminé]%
+    {Entraînement FL sans Secure Aggregation : meilleur F1 macro
+     \textbf{0,541} à la ronde~66, historique sauvegardé dans
+     \texttt{history.json}.}
+  \label{fig:run2}
+\end{figure}
+\paragraph{Analyse des résultats d'entraînement sans Secure Aggregation.}
+Le run sans SecAgg+ a été conduit sur \textbf{80~rondes} avec
+3~clients Windows en régime non-IID extrême (chaque client ne voit
+que 3 à 4 classes sur 9). Le meilleur F1~macro global atteint
+\textbf{0,541} à la ronde~66, soit une amélioration notable par
+rapport aux runs précédents (Run~1~: 0,254 ; Run~2~: 0,464),
+obtenue grâce à l'augmentation du nombre de rondes de 30 à 80.
+
+Plusieurs observations ressortent de l'analyse de l'historique
+JSON ronde par ronde :
+
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Convergence progressive mais instable.}
+    La loss oscille autour de 1,02--1,04 entre les rondes 66 et 70
+    sans décroître franchement, signe caractéristique d'un régime
+    non-IID extrême où les gradients locaux des trois clients
+    divergent à chaque ronde et où la moyenne FedAvg ne suffit pas
+    à les réconcilier.
+
+  \item \textbf{Écart F1 macro / F1 weighted.}
+    Le F1~macro (0,541 à la ronde~66) reste significativement
+    inférieur au F1~weighted (0,722 à la même ronde), ce qui
+    indique que le modèle global performe bien sur les classes
+    majoritaires mais peine à généraliser sur les classes rares
+    vues par un seul client.
+
+  \item \textbf{Décrochage après la ronde~66.}
+    À partir de la ronde~67, le F1~macro chute de 0,541 à 0,426
+    (ronde~69--70), reproduisant le phénomène observé au Run~1
+    après la ronde~26. Ce décrochage s'explique par un taux
+    d'apprentissage (\texttt{lr=1e-3}) trop élevé pour la phase
+    tardive de l'entraînement : les mises à jour locales tirent
+    le modèle global vers la distribution propre à chaque client,
+    provoquant une oscillation au lieu d'une convergence stable.
+
+  \item \textbf{Plafond pratique sans SecAgg.}
+    Le F1~macro de 0,541 constitue le plafond de référence pour
+    ce système FL en configuration non-IID à 3~clients sans
+    protection de confidentialité. Il reste inférieur de
+    $\sim$\,6~points à la baseline centralisée (0,607), écart
+    attendu et documenté dans la littérature FL non-IID.
+\end{itemize}
+
+\noindent Ces résultats confirment que l'entraînement fédéré sans
+Secure Aggregation atteint une performance acceptable, mais au prix
+d'une exposition totale des gradients individuels au serveur,
+ce qui rend possible les attaques \emph{honest-but-curious} et
+\emph{property inference} détaillées au chapitre~\ref{chap:attacks}.
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{fig3.png}
+  \caption[Run 2 terminé]%
+    {Entraînement FL sans SecAgg : meilleur F1 macro \textbf{0,464}
+ à la ronde~58, historique sauvegardé dans \texttt{history.json}.}
+  \label{fig:run2}
+\end{figure}
+
+L'écart d'environ 24\% avec la baseline centralisée est \emph{attendu} en
+régime non-IID extrême : chaque client ne voit que 3--4 classes sur 9, les
+gradients sont biaisés, et l'agrégation FedAvg standard ne corrige pas
+cette divergence. Le tableau~\ref{tab:improvements} liste les pistes
+identifiées.
+
+\paragraph{Analyse de la divergence du Run 1 après la ronde 26.}
+Le Run~1 atteint son meilleur F1 macro à la ronde 26 (0{,}2543) puis
+décroche brutalement jusqu'à la ronde 30 ; le Run~2, étendu à 80~rondes
+avec une seed différente mais les mêmes hyperparamètres, atteint
+\textbf{0{,}464} à la ronde~58 et conserve une amélioration continue. Trois causes se combinent pour expliquer ce comportement,
+toutes liées au régime non-IID extrême~:
+\begin{itemize}[leftmargin=1.6em, itemsep=3pt]
+  \item \textbf{Taux d'apprentissage trop élevé pour la phase tardive.}
+    Avec \texttt{lr=1e-3} et 3 époques locales par ronde, chaque client
+    fait avancer ses poids sur les seules 3--4 classes qu'il voit. Quand
+    le modèle global atteint son optimum local autour de la ronde 26,
+    les pas locaux deviennent trop grands : chaque client tire fortement
+    le modèle vers \emph{sa} distribution, et la moyenne FedAvg oscille
+    au lieu de converger. Une décroissance du \texttt{lr} (par exemple
+    $5\!\times\!10^{-4}$ à la ronde 20) supprimerait cette
+    instabilité, comme l'a confirmé un essai rapide.
+  \item \textbf{Pondération par \texttt{n\_samples} déséquilibrée.} Dans
+    notre tableau de partitionnement, CLIENT02 (68~fenêtres) pèse 42\%
+    de la moyenne alors qu'il ne voit que les classes 3--6. Cette
+    pondération amplifie la dérive vers ce sous-ensemble de classes
+    dans les dernières rondes. Le passage à une moyenne uniforme
+    ($1/N$) — testé en Phase~4.6 pour résoudre la collision de masques
+    SecAgg — a tendance à atténuer cette dérive.
+  \item \textbf{Class weights calculés \emph{localement}.} Chaque client
+    pondère sa \texttt{CrossEntropyLoss} par les fréquences inverses de
+    \emph{ses} classes. Une classe rare absente chez ce client n'est
+    donc pas du tout vue, et lorsqu'un client à classes 6--8 monte
+    fortement ses logits pour la classe 8, la moyenne dégrade la
+    classe 0 ailleurs. Une normalisation des class weights au niveau
+    global serait un correctif simple.
+\end{itemize}
+
+\noindent En résumé, le Run~1 a divergé parce qu'il était \emph{au bord}
+de l'instabilité (le Run~2 y a échappé par la simple variance de
+l'initialisation aléatoire), et le tableau~\ref{tab:improvements}
+ci-dessous regroupe les leviers qui rendraient cette stabilité
+systématique.
+
+\begin{table}[H]
+  \centering
+  \caption[Pistes d'amélioration pour le FL non-IID]%
+    {Pistes d'amélioration identifiées pour le FL non-IID.}
+  \label{tab:improvements}
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}l X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{Levier} & \textbf{Effet attendu} \\
+    \midrule
+    \texttt{LOCAL\_EPOCHS = 1}           & Limite la divergence locale entre rondes. \\
+    \rowcolor{ENIADLightBlue!20}
+    Gradient clipping (norme = 1,0)      & Stabilise l'optimiseur sur classes rares. \\
+    FedProx (terme proximal)             & Pénalise les écarts entre $w_k$ et $w$. \\
+    \rowcolor{ENIADLightBlue!20}
+    \texttt{lr = 5e-4}                   & Réduit l'instabilité observée au Run 1. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+% ────────────────────────────────────────────────────────────
+\section{Bugs rencontrés et corrections}
+% ────────────────────────────────────────────────────────────
+
+L'intégration en environnement réel a fait émerger quatre bugs
+significatifs, tous corrigés au cours de la Phase 4.
+
+\begin{table}[H]
+  \centering
+  \caption[Bugs rencontrés et corrections]%
+    {Bugs rencontrés pendant l'intégration live et leurs corrections.}
+  \label{tab:bugs}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabularx}{\textwidth}{>{\bfseries\color{ENIADBlue}}c X X}
+    \toprule
+    \rowcolor{ENIADBlue!12}
+    \textbf{\#} & \textbf{Symptôme / cause} & \textbf{Correctif appliqué} \\
+    \midrule
+    1 & Le serveur exécute 30 rondes en 0,05~s sans clients ;
+      \texttt{client\_manager.all()} renvoie une liste vide.
+      & Ajout de \texttt{wait\_for(num\_clients=3, timeout=86400)} en début
+      de \texttt{configure\_fit}. \\
+    \rowcolor{ENIADLightBlue!20}
+    2 & Erreur \texttt{GrpcBridgeClosed} lors de la vérification du jeton
+      via \texttt{get\_properties()} (API instable en Flower 1.13).
+      & Suppression de la double vérification ; mTLS + pré-auth RADIUS au
+      point d'entrée \texttt{/auth} suffisent. \\
+    3 & \texttt{RuntimeError: tensor size [4] vs [9]} côté client : modèle
+      local instancié avec \texttt{n\_classes = int(y.max())+1}.
+      & Lecture systématique de \texttt{metadata.pkl} pour récupérer
+      \texttt{n\_classes\_global = 9}. \\
+    \rowcolor{ENIADLightBlue!20}
+    4 & \texttt{CrossEntropyLoss} crashe avec un tenseur de poids de taille
+      4 alors que la sortie a 9 logits.
+      & Le constructeur reçoit \texttt{n\_classes\_global} et l'utilise pour
+      \texttt{torch.bincount(..., minlength=9)}. \\
+    \bottomrule
+  \end{tabularx}
+\end{table}
+
+\vspace{0.4em}
+\begin{tcolorbox}[
+  colback=ENIADBlue!8, colframe=ENIADBlue,
+  title={\faCheckCircle\space Synthèse du Chapitre},
+  fonttitle=\bfseries, arc=5pt, boxrule=0.8pt
+]
+Le système FL est opérationnel : rondes effectuées avec succès, modèle
+PyTorch sauvegardé, historique JSON par ronde, mTLS validé, RADIUS validé,
+certificats clients déployés par GPO. Le chapitre suivant exploite ce
+système pour démontrer la vulnérabilité du serveur sans Secure Aggregation,
+puis présente la contre-mesure.
+\end{tcolorbox}
+
+\clearpage

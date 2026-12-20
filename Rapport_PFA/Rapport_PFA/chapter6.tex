@@ -1,0 +1,249 @@
+% ============================================================
+%  CHAPITRE 6 — ATTAQUES CLASSIQUES SUR ACTIVE DIRECTORY ET DURCISSEMENT
+% ============================================================
+\chapter[Attaques classiques sur AD et durcissement]{Attaques classiques sur Active Directory et durcissement}
+\label{chap:adattacks}
+
+\begin{eniadnote}
+Le détecteur du chapitre~\ref{chap:realtime} est entraîné à reconnaître neuf
+techniques d'attaque AD (Pass-the-Hash, Kerberoasting, DCSync, NTDS dump,
+etc.). Ce chapitre les exécute réellement sur l'infrastructure
+\texttt{nord.corp} depuis le poste Kali, puis présente pour chacune la
+\textbf{contre-mesure de durcissement} appliquée. Il relie ainsi le modèle
+fédéré aux menaces concrètes qu'il doit détecter.
+\end{eniadnote}
+
+% ────────────────────────────────────────────────────────────
+\section{Préparation du laboratoire offensif}
+% ────────────────────────────────────────────────────────────
+
+Pour rendre les scénarios reproductibles, des comptes de service
+volontairement vulnérables ont été créés (par exemple \texttt{svc\_legacy}
+avec le drapeau \texttt{DONT\_REQ\_PREAUTH} pour l'AS-REP Roasting,
+\texttt{svc\_sql} et \texttt{svc\_http} dotés de SPN pour le Kerberoasting),
+et la politique d'audit a été activée (\texttt{auditpol}) afin que chaque
+action génère les événements Windows exploités par le détecteur.
+
+% ────────────────────────────────────────────────────────────
+\section{Reconnaissance : BloodHound}
+% ────────────────────────────────────────────────────────────
+
+\textbf{Principe.} BloodHound cartographie les relations de l'annuaire
+(appartenances, ACL, chemins vers Domain Admin) à partir d'une simple
+collecte LDAP authentifiée. Il oriente toutes les attaques suivantes.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-1_bloodhound_collect.png}
+    \caption{Collecte LDAP (rusthound-ce).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-2_bloodhound_graph.png}
+    \caption{Graphe des relations de \texttt{nord.corp}.}
+  \end{subfigure}
+  \caption[Reconnaissance BloodHound]%
+    {Énumération de \texttt{nord.corp} avec BloodHound CE : collecte des
+     objets de l'annuaire puis visualisation des chemins d'attaque.}
+  \label{fig:bloodhound}
+\end{figure}
+
+\textbf{Durcissement.} Réduction des droits excessifs, suppression des ACL
+dangereuses, et surveillance des collectes LDAP massives (volume anormal de
+requêtes en lecture sur l'annuaire).
+
+% ────────────────────────────────────────────────────────────
+\section{Pass-the-Hash (T1550.002)}
+% ────────────────────────────────────────────────────────────
+
+\textbf{Principe.} Le hash NTLM d'un compte, extrait de la mémoire LSASS
+(Mimikatz), est rejoué pour s'authentifier sans connaître le mot de passe.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-3_pth_mimikatz.png}
+    \caption{Extraction du hash NTLM (Mimikatz).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-4_pth_psexec.png}
+    \caption{Rejeu du hash (\texttt{impacket-psexec}).}
+  \end{subfigure}
+  \caption[Pass-the-Hash]%
+    {Pass-the-Hash : extraction du hash NTLM via Mimikatz, puis exécution
+     distante par \texttt{impacket-psexec -hashes}.}
+  \label{fig:pth}
+\end{figure}
+
+\textbf{Durcissement.} Activation de Credential Guard, restriction des
+connexions des comptes privilégiés (Protected Users, modèle en tiers),
+désactivation de NTLM lorsque possible.
+
+% ────────────────────────────────────────────────────────────
+\section{AS-REP Roasting (T1558.004)}
+% ────────────────────────────────────────────────────────────
+
+\textbf{Principe.} Les comptes avec \texttt{DONT\_REQ\_PREAUTH} permettent
+de demander une réponse AS-REP chiffrée avec la clé dérivée du mot de passe,
+crackable hors-ligne.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-5_asrep_getnpusers.png}
+    \caption{Demande AS-REP (\texttt{GetNPUsers}).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-6_asrep_access.png}
+    \caption{Accès après crack du mot de passe.}
+  \end{subfigure}
+  \caption[AS-REP Roasting]%
+    {AS-REP Roasting sur \texttt{svc\_legacy} : récupération du hash
+     \texttt{\$krb5asrep\$}, crack hors-ligne, puis accès SMB authentifié.}
+  \label{fig:asrep}
+\end{figure}
+
+\textbf{Durcissement.} Suppression du drapeau \texttt{DONT\_REQ\_PREAUTH},
+mots de passe longs pour les comptes de service, et alerte sur les requêtes
+AS-REP sans pré-authentification.
+
+% ────────────────────────────────────────────────────────────
+\section{Kerberoasting (T1558.003)}
+% ────────────────────────────────────────────────────────────
+
+\textbf{Principe.} Tout utilisateur authentifié peut demander un ticket TGS
+pour un compte de service (SPN) ; le ticket, chiffré avec le hash du compte,
+est crackable hors-ligne.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-7_kerb_spn.png}
+    \caption{Énumération des SPN (\texttt{GetUserSPNs}).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-8_kerb_event.png}
+    \caption{Événement TGS côté DC.}
+  \end{subfigure}
+  \caption[Kerberoasting]%
+    {Kerberoasting : demande des tickets TGS des comptes \texttt{svc\_sql} et
+     \texttt{svc\_http} ; l'événement Kerberos correspondant est journalisé
+     sur le DC (signal exploité par le détecteur).}
+  \label{fig:kerb}
+\end{figure}
+
+\textbf{Durcissement.} Comptes de service gérés par groupe (gMSA),
+chiffrement AES uniquement (désactivation de RC4), et détection des
+demandes massives de TGS.
+
+% ────────────────────────────────────────────────────────────
+\section{LLMNR / NBT-NS Poisoning}
+% ────────────────────────────────────────────────────────────
+
+\textbf{Principe.} En empoisonnant les résolutions de noms LLMNR/NBT-NS
+(Responder), l'attaquant capture des authentifications NTLMv2 qu'il crack
+ensuite hors-ligne.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-9_llmnr_responder.png}
+    \caption{Empoisonnement (Responder).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-10_llmnr_crack.png}
+    \caption{Crack du hash NTLMv2 capturé.}
+  \end{subfigure}
+  \caption[LLMNR Poisoning]%
+    {LLMNR/NBT-NS Poisoning : capture d'un hash NTLMv2-SSP via Responder,
+     puis crack hors-ligne (hashcat).}
+  \label{fig:llmnr}
+\end{figure}
+
+\textbf{Durcissement.} Désactivation de LLMNR et NBT-NS par GPO, activation
+du SMB signing, et segmentation réseau.
+
+% ────────────────────────────────────────────────────────────
+\section{ESC8 (AD CS Relay) et Golden Ticket}
+% ────────────────────────────────────────────────────────────
+
+\textbf{Principe.} Lorsque l'inscription web AD~CS est exposée en HTTP
+(ESC8), un relais NTLM permet d'obtenir un certificat machine, donc une
+authentification privilégiée ; couplé à un DCSync, il mène à un
+\emph{Golden Ticket} (forge de TGT avec le hash de \texttt{krbtgt}).
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-11_esc8_certutil.png}
+    \caption{Web Enrollment HTTP activé (ESC8).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-12_esc8_golden.png}
+    \caption{DCSync / forge de ticket.}
+  \end{subfigure}
+  \caption[ESC8 et Golden Ticket]%
+    {Chaîne ESC8 : vulnérabilité d'inscription web AD~CS en HTTP, relais
+     NTLM, extraction des secrets de domaine (DCSync) et forge d'un Golden
+     Ticket.}
+  \label{fig:esc8}
+\end{figure}
+
+\textbf{Durcissement.} Désactivation de l'inscription web HTTP (forcer
+HTTPS + Extended Protection), rotation régulière du compte \texttt{krbtgt},
+et restriction des modèles de certificats.
+
+% ────────────────────────────────────────────────────────────
+\section{Durcissement transverse}
+% ────────────────────────────────────────────────────────────
+
+\subsection{Signature DNSSEC de la zone}
+La zone \texttt{nord.corp} a été signée par DNSSEC (clés KSK/ZSK, RSA/SHA-256,
+NSEC3) pour garantir l'authenticité et l'intégrité des réponses DNS et
+contrer l'empoisonnement de cache.
+
+\begin{figure}[H]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-13_dnssec_sign.png}
+    \caption{Signature de la zone (KSK/ZSK).}
+  \end{subfigure}\hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering\includegraphics[width=\textwidth]{fig6-14_dnssec_verify.png}
+    \caption{Vérification (DNSKEY / RRSIG).}
+  \end{subfigure}
+  \caption[Signature DNSSEC]%
+    {Mise en place de DNSSEC sur \texttt{nord.corp} et vérification des
+     enregistrements DNSKEY/RRSIG.}
+  \label{fig:dnssec}
+\end{figure}
+
+\subsection{Modèle en tiers (Tier Model)}
+Un modèle d'administration en tiers (Tier~0/1/2) a été déployé pour
+cloisonner les comptes à privilèges et empêcher la réutilisation
+d'identifiants à haute valeur sur des postes exposés.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.8\textwidth]{fig6-15_tiermodel.png}
+  \caption[Modèle en tiers]%
+    {Déploiement du Tier Model sur \texttt{nord.corp} : séparation des
+     comptes et ressources en Tier~0/1/2.}
+  \label{fig:tiermodel}
+\end{figure}
+
+\vspace{0.4em}
+\begin{tcolorbox}[
+  colback=ENIADBlue!8, colframe=ENIADBlue,
+  title={\faCheckCircle\space Synthèse du Chapitre},
+  fonttitle=\bfseries, arc=5pt, boxrule=0.8pt
+]
+Les principales techniques d'attaque AD ont été exécutées sur
+l'infrastructure et systématiquement accompagnées de leur durcissement
+(Credential Guard, gMSA/AES, désactivation LLMNR, HTTPS sur AD~CS, rotation
+\texttt{krbtgt}, DNSSEC, modèle en tiers). Ces attaques génèrent précisément
+les événements Windows que le détecteur fédéré apprend à reconnaître,
+bouclant le lien entre l'apprentissage fédéré et la défense opérationnelle.
+\end{tcolorbox}
+
+\clearpage
